@@ -1,0 +1,264 @@
+import type { MistakeRecord, VocabItem } from '../types';
+import type { GameSave, JobId, PotionId, WordMasteryEntry } from './types';
+
+const STORAGE_KEY = 'star_island_maple_cet6_save_v1';
+
+export const STARTER_GEAR: Record<JobId, { weapon: string; armor: string; charm: string }> = {
+  warrior: { weapon: 'w-sword-1', armor: 'a-cloth-1', charm: 'c-star-1' },
+  mage: { weapon: 'w-staff-1', armor: 'a-cloth-1', charm: 'c-star-1' },
+  archer: { weapon: 'w-bow-1', armor: 'a-cloth-1', charm: 'c-star-1' },
+  thief: { weapon: 'w-dagger-1', armor: 'a-cloth-1', charm: 'c-star-1' },
+};
+
+export function createDefaultPotions(): Record<PotionId, number> {
+  return {
+    'hp-sm': 6,
+    'hp-md': 1,
+    'hp-lg': 0,
+    'mp-sm': 4,
+    elixir: 1,
+  };
+}
+
+export function createDefaultSave(job: JobId = 'warrior'): GameSave {
+  const starter = STARTER_GEAR[job];
+  return {
+    version: 1,
+    hasStarted: false,
+    playerName: '星旅学者',
+    job,
+    jobTier: 1,
+    level: 1,
+    exp: 0,
+    hp: 160,
+    mp: 80,
+    coins: 120,
+    fever: 0,
+    lastMapId: 'town',
+    equipped: {
+      weapon: starter.weapon,
+      armor: starter.armor,
+      charm: starter.charm,
+    },
+    ownedGear: [starter.weapon, starter.armor, starter.charm],
+    potions: createDefaultPotions(),
+    unlockedPetIds: ['pet-squirrel'],
+    activePetId: 'pet-squirrel',
+    clearedStageIds: [],
+    stageBestCombo: {},
+    wordMastery: {},
+    mistakes: {},
+    totalKills: 0,
+    totalResonanceHits: 0,
+    bonusRoomsCleared: 0,
+    skillLevels: {},
+    passiveLevels: {},
+    audio: {
+      bgm: true,
+      sfx: true,
+      autoSpeak: true,
+    },
+  };
+}
+
+function normalizeJob(value: unknown): JobId {
+  if (value === 'warrior' || value === 'mage' || value === 'archer' || value === 'thief') {
+    return value;
+  }
+  return 'warrior';
+}
+
+function sanitizeSave(raw: unknown): GameSave {
+  if (!raw || typeof raw !== 'object') return createDefaultSave();
+  const obj = raw as Partial<GameSave>;
+  const job = normalizeJob(obj.job);
+  const base = createDefaultSave(job);
+
+  const jobTier = obj.jobTier === 2 || obj.jobTier === 3 ? obj.jobTier : 1;
+  const potions = {
+    'hp-sm': typeof obj.potions?.['hp-sm'] === 'number' ? Math.max(0, Math.floor(obj.potions['hp-sm'])) : base.potions['hp-sm'],
+    'hp-md': typeof obj.potions?.['hp-md'] === 'number' ? Math.max(0, Math.floor(obj.potions['hp-md'])) : base.potions['hp-md'],
+    'hp-lg': typeof obj.potions?.['hp-lg'] === 'number' ? Math.max(0, Math.floor(obj.potions['hp-lg'])) : base.potions['hp-lg'],
+    'mp-sm': typeof obj.potions?.['mp-sm'] === 'number' ? Math.max(0, Math.floor(obj.potions['mp-sm'])) : base.potions['mp-sm'],
+    elixir: typeof obj.potions?.elixir === 'number' ? Math.max(0, Math.floor(obj.potions.elixir)) : base.potions.elixir,
+  };
+
+  const ownedGearSet = new Set<string>(
+    Array.isArray(obj.ownedGear)
+      ? obj.ownedGear.filter((g): g is string => typeof g === 'string' && g.length > 0)
+      : []
+  );
+  const starter = STARTER_GEAR[job];
+  ownedGearSet.add(starter.weapon);
+  ownedGearSet.add(starter.armor);
+  ownedGearSet.add(starter.charm);
+
+  const equipped = {
+    weapon: typeof obj.equipped?.weapon === 'string' && obj.equipped.weapon ? obj.equipped.weapon : starter.weapon,
+    armor: typeof obj.equipped?.armor === 'string' && obj.equipped.armor ? obj.equipped.armor : starter.armor,
+    charm: typeof obj.equipped?.charm === 'string' && obj.equipped.charm ? obj.equipped.charm : starter.charm,
+  };
+  ownedGearSet.add(equipped.weapon);
+  ownedGearSet.add(equipped.armor);
+  ownedGearSet.add(equipped.charm);
+
+  const unlockedPets = new Set<string>(
+    Array.isArray(obj.unlockedPetIds)
+      ? obj.unlockedPetIds.filter((p): p is string => typeof p === 'string' && p.length > 0)
+      : []
+  );
+  unlockedPets.add('pet-squirrel');
+  const activePetId =
+    typeof obj.activePetId === 'string' && unlockedPets.has(obj.activePetId)
+      ? obj.activePetId
+      : 'pet-squirrel';
+
+  return {
+    version: 1,
+    hasStarted: Boolean(obj.hasStarted),
+    playerName: typeof obj.playerName === 'string' && obj.playerName.trim() ? obj.playerName.trim().slice(0, 16) : base.playerName,
+    job,
+    jobTier,
+    level: typeof obj.level === 'number' && Number.isFinite(obj.level) ? Math.max(1, Math.min(99, Math.floor(obj.level))) : 1,
+    exp: typeof obj.exp === 'number' && Number.isFinite(obj.exp) ? Math.max(0, Math.floor(obj.exp)) : 0,
+    hp: typeof obj.hp === 'number' && Number.isFinite(obj.hp) ? Math.max(1, Math.floor(obj.hp)) : base.hp,
+    mp: typeof obj.mp === 'number' && Number.isFinite(obj.mp) ? Math.max(0, Math.floor(obj.mp)) : base.mp,
+    coins: typeof obj.coins === 'number' && Number.isFinite(obj.coins) ? Math.max(0, Math.floor(obj.coins)) : base.coins,
+    fever: typeof obj.fever === 'number' && Number.isFinite(obj.fever) ? Math.max(0, Math.min(100, obj.fever)) : 0,
+    lastMapId: typeof obj.lastMapId === 'string' && obj.lastMapId ? obj.lastMapId : 'town',
+    equipped,
+    ownedGear: Array.from(ownedGearSet),
+    potions,
+    unlockedPetIds: Array.from(unlockedPets),
+    activePetId,
+    clearedStageIds: Array.isArray(obj.clearedStageIds)
+      ? Array.from(new Set(obj.clearedStageIds.filter((id): id is string => typeof id === 'string' && id.length > 0)))
+      : [],
+    stageBestCombo: obj.stageBestCombo && typeof obj.stageBestCombo === 'object' ? { ...obj.stageBestCombo } : {},
+    wordMastery: obj.wordMastery && typeof obj.wordMastery === 'object' ? { ...obj.wordMastery } : {},
+    mistakes: obj.mistakes && typeof obj.mistakes === 'object' ? { ...obj.mistakes } : {},
+    totalKills: typeof obj.totalKills === 'number' && Number.isFinite(obj.totalKills) ? Math.max(0, Math.floor(obj.totalKills)) : 0,
+    totalResonanceHits:
+      typeof obj.totalResonanceHits === 'number' && Number.isFinite(obj.totalResonanceHits)
+        ? Math.max(0, Math.floor(obj.totalResonanceHits))
+        : 0,
+    bonusRoomsCleared:
+      typeof obj.bonusRoomsCleared === 'number' && Number.isFinite(obj.bonusRoomsCleared)
+        ? Math.max(0, Math.floor(obj.bonusRoomsCleared))
+        : 0,
+    skillLevels:
+      obj.skillLevels && typeof obj.skillLevels === 'object'
+        ? Object.fromEntries(
+            Object.entries(obj.skillLevels)
+              .filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
+              .map(([k, v]) => [k, Math.max(1, Math.min(5, Math.floor(v)))]),
+          )
+        : {},
+    passiveLevels:
+      obj.passiveLevels && typeof obj.passiveLevels === 'object'
+        ? Object.fromEntries(
+            Object.entries(obj.passiveLevels)
+              .filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
+              .map(([k, v]) => [k, Math.max(0, Math.min(5, Math.floor(v)))]),
+          )
+        : {},
+    audio: {
+      bgm: typeof obj.audio?.bgm === 'boolean' ? obj.audio.bgm : true,
+      sfx: typeof obj.audio?.sfx === 'boolean' ? obj.audio.sfx : true,
+      autoSpeak: typeof obj.audio?.autoSpeak === 'boolean' ? obj.audio.autoSpeak : true,
+    },
+  };
+}
+
+export function loadSave(): GameSave {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return createDefaultSave();
+    return sanitizeSave(JSON.parse(raw));
+  } catch {
+    return createDefaultSave();
+  }
+}
+
+export function persistSave(save: GameSave): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(save));
+  } catch {
+    // Ignore storage quota errors in restricted webviews.
+  }
+}
+
+export function resetSave(job: JobId = 'warrior'): GameSave {
+  const next = createDefaultSave(job);
+  persistSave(next);
+  return next;
+}
+
+export function exportSaveJson(save: GameSave): string {
+  return JSON.stringify(save, null, 2);
+}
+
+export function importSaveJson(text: string): GameSave | null {
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const sanitized = sanitizeSave(parsed);
+    persistSave(sanitized);
+    return sanitized;
+  } catch {
+    return null;
+  }
+}
+
+export function recordWordResult(save: GameSave, vocabId: string, correct: boolean): void {
+  const prev: WordMasteryEntry = save.wordMastery[vocabId] ?? {
+    correct: 0,
+    wrong: 0,
+    lastSeenAt: 0,
+  };
+  save.wordMastery[vocabId] = {
+    correct: prev.correct + (correct ? 1 : 0),
+    wrong: prev.wrong + (correct ? 0 : 1),
+    lastSeenAt: Date.now(),
+  };
+
+  const mistake = save.mistakes[vocabId];
+  if (correct && mistake && !mistake.mastered) {
+    mistake.streakCorrect += 1;
+    if (mistake.streakCorrect >= 2) {
+      mistake.mastered = true;
+    }
+  }
+}
+
+export function recordMistake(
+  save: GameSave,
+  word: VocabItem,
+  unitId: string,
+  unitLabel: string
+): void {
+  const now = Date.now();
+  const prev = save.mistakes[word.id];
+  const record: MistakeRecord = {
+    vocabId: word.id,
+    word: word.word,
+    ukIpa: word.ukIpa,
+    usIpa: word.usIpa,
+    phonetic: word.phonetic,
+    meaning: word.meaning,
+    variant: word.variant,
+    hint: word.hint,
+    exampleEn: word.exampleEn,
+    exampleZh: word.exampleZh,
+    unitId,
+    unitLabel,
+    continentId: word.continentId,
+    errorCount: (prev?.errorCount ?? 0) + 1,
+    streakCorrect: 0,
+    lastWrongAt: now,
+    mastered: false,
+    nextReviewAt: now + 24 * 60 * 60 * 1000,
+    intervalDays: 1,
+  };
+  save.mistakes[word.id] = record;
+}

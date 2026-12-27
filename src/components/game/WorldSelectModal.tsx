@@ -1,0 +1,174 @@
+import React, { useMemo, useState } from 'react';
+import { X, Home, Crown, CheckCircle2, Swords } from 'lucide-react';
+import { BUILTIN_UNIT_SUMMARIES, CONTINENTS } from '../../data';
+import {
+  getContinentTotalStages,
+  isBossStageNumber,
+} from '../../game/data';
+import type { GameSave } from '../../game/types';
+import type { ContinentId } from '../../types';
+
+interface WorldSelectModalProps {
+  save: GameSave;
+  currentMapId: string;
+  onClose: () => void;
+  onEnterTown: () => void;
+  onEnterStage: (stageId: string) => void;
+}
+
+export const WorldSelectModal: React.FC<WorldSelectModalProps> = ({
+  save,
+  currentMapId,
+  onClose,
+  onEnterTown,
+  onEnterStage,
+}) => {
+  const initialContinent = useMemo<ContinentId>(() => {
+    const cur = BUILTIN_UNIT_SUMMARIES.find((u) => u.id === currentMapId);
+    return cur?.continentId ?? 'c1';
+  }, [currentMapId]);
+
+  const [activeContinent, setActiveContinent] = useState<ContinentId>(initialContinent);
+
+  const continentMeta = CONTINENTS.find((c) => c.id === activeContinent) ?? CONTINENTS[0];
+  const stages = useMemo(
+    () =>
+      BUILTIN_UNIT_SUMMARIES.filter((u) => u.continentId === activeContinent).sort(
+        (a, b) => a.stageNumber - b.stageNumber
+      ),
+    [activeContinent]
+  );
+  const totalInContinent = getContinentTotalStages(activeContinent);
+  const clearedInContinent = stages.filter((s) =>
+    save.clearedStageIds.includes(s.id)
+  ).length;
+
+  return (
+    <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-3 backdrop-blur-sm sm:p-5">
+      <div className="flex max-h-[88dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-amber-200/25 bg-slate-900/95 text-slate-100 shadow-2xl">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-5">
+          <div>
+            <h2 className="text-lg font-bold text-amber-100">
+              七大大陆 · 自由选关
+            </h2>
+            <p className="text-xs text-slate-400 tabular-nums">
+              全 132 关（2,562 个六级核心词）全部开放 · 已通关 {save.clearedStageIds.length}/132
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onEnterTown}
+              className="flex h-10 items-center gap-1.5 rounded-lg border border-emerald-300/40 bg-emerald-950/50 px-3 text-xs font-semibold text-emerald-200 whitespace-nowrap shrink-0 transition hover:bg-emerald-900/60"
+            >
+              <Home className="h-3.5 w-3.5" />
+              返回星语村
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="关闭地图"
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/15 bg-slate-800/80 text-slate-200 hover:border-amber-300/50"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Continent Tabs */}
+        <div className="flex gap-1.5 overflow-x-auto border-b border-white/10 bg-slate-950/50 px-4 py-2.5 sm:px-5">
+          {CONTINENTS.map((c) => {
+            const active = c.id === activeContinent;
+            return (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setActiveContinent(c.id)}
+                className={`flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+                  active
+                    ? 'border-amber-300/75 bg-amber-400/20 text-amber-100'
+                    : 'border-white/10 bg-slate-900/70 text-slate-300 hover:border-white/25'
+                }`}
+              >
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: c.accentColor }}
+                />
+                {c.shortName}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Continent Banner */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-2.5 sm:px-5">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-bold text-white">{continentMeta.name}</span>
+              <span className="text-xs text-slate-400">{continentMeta.subtitle}</span>
+            </div>
+          </div>
+          <span className="text-xs tabular-nums text-amber-200/90">
+            本大陆进度 {clearedInContinent}/{totalInContinent} 关 · {continentMeta.wordCount} 词
+          </span>
+        </div>
+
+        {/* Stage Grid */}
+        <div className="grid flex-1 grid-cols-1 gap-2.5 overflow-y-auto p-4 sm:grid-cols-2 sm:p-5 lg:grid-cols-3">
+          {stages.map((stage) => {
+            const cleared = save.clearedStageIds.includes(stage.id);
+            const isBoss = isBossStageNumber(stage.stageNumber, totalInContinent);
+            const bestCombo = save.stageBestCombo[stage.id] ?? 0;
+            const isCurrent = currentMapId === stage.id;
+            return (
+              <button
+                key={stage.id}
+                type="button"
+                onClick={() => onEnterStage(stage.id)}
+                className={`flex flex-col gap-2 rounded-xl border p-3 text-left transition hover:-translate-y-0.5 ${
+                  isCurrent
+                    ? 'border-sky-300/80 bg-sky-950/40'
+                    : isBoss
+                      ? 'border-amber-300/50 bg-slate-950/85 hover:border-amber-300'
+                      : 'border-white/10 bg-slate-950/65 hover:border-amber-200/50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    {isBoss ? (
+                      <Crown className="h-4 w-4 text-amber-300" />
+                    ) : (
+                      <Swords className="h-3.5 w-3.5 text-slate-400" />
+                    )}
+                    <span className="text-xs font-bold text-amber-200 tabular-nums">
+                      第 {stage.stageNumber} 关{isBoss ? ' · 首领' : ''}
+                    </span>
+                  </div>
+                  {cleared && (
+                    <span className="flex items-center gap-1 text-[11px] font-medium text-emerald-300">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      已通关
+                    </span>
+                  )}
+                </div>
+                <div className="truncate text-sm font-semibold text-slate-100">
+                  {stage.title}
+                </div>
+                <div className="truncate text-[11px] text-slate-400">
+                  {stage.previewWords.slice(0, 4).join(' · ')}
+                </div>
+                <div className="mt-auto flex items-center justify-between border-t border-white/10 pt-1.5 text-[11px] tabular-nums text-slate-400">
+                  <span>{stage.wordCount} 词魂</span>
+                  <span>
+                    {bestCombo > 0 ? `最高 ${bestCombo} 连击` : isCurrent ? '当前所在' : '点击出发'}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};

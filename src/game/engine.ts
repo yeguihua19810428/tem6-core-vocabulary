@@ -1,0 +1,2898 @@
+import {
+  BUILTIN_UNIT_SUMMARIES,
+  getPetById,
+  loadUnitById,
+} from '../data';
+import type { VocabItem } from '../types';
+import { rpgAudio } from './audio';
+import {
+  BIOMES,
+  canAdvanceJob,
+  computePlayerStats,
+  EQUIPMENT_ITEMS,
+  generateBonusRoomMap,
+  generateStageMap,
+  generateTownMap,
+  getAvailableSkillPoints,
+  getEquipmentById,
+  getExpToNextLevel,
+  getJobAdvanceRequirement,
+  getNextStageId,
+  getPassiveLevel,
+  getSkillLevel,
+  JOBS,
+  POTION_MAP,
+} from './data';
+import {
+  AmbientMote,
+  PetVisualState,
+  renderGameWorld,
+} from './renderer';
+import {
+  loadSave,
+  persistSave,
+  recordMistake,
+  recordWordResult,
+  resetSave,
+} from './storage';
+import type {
+  BossShieldState,
+  ComputedStats,
+  FloatingText,
+  GameSave,
+  GameScreenState,
+  HudSnapshot,
+  InputState,
+  JobId,
+  LootDrop,
+  MapDef,
+  MonsterEntity,
+  NpcEntity,
+  Particle,
+  PlayerState,
+  Portal,
+  PotionId,
+  Projectile,
+  RuneOrb,
+  SlashEffect,
+  StageSummary,
+  WordChallenge,
+} from './types';
+
+const GRAVITY = 1520;
+const MAX_FALL = 880;
+const PLAYER_W = 42;
+const PLAYER_H = 60;
+const COYOTE_TIME = 0.12;
+const JUMP_BUFFER = 0.13;
+const FEVER_DURATION = 10.0;
+
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+function shortMeaning(raw: string): string {
+  const cleaned = raw
+    .replace(/\s+/g, ' ')
+    .replace(/（[^）]*）/g, '')
+    .replace(/\([^)]*\)/g, '')
+    .trim();
+  const firstClause = cleaned.split(/[；;，,]/)[0]?.trim() || cleaned;
+  return firstClause.length > 14 ? `${firstClause.slice(0, 13)}…` : firstClause;
+}
+
+function pickDistractors(target: VocabItem, pool: VocabItem[], count = 2): string[] {
+  const targetShort = shortMeaning(target.meaning);
+  const candidates = pool.filter(
+    (w) => w.id !== target.id && shortMeaning(w.meaning) !== targetShort,
+  );
+  const picked: string[] = [];
+  const used = new Set<string>([targetShort]);
+  // Shuffle deterministically-random
+  const shuffled = [...candidates].sort(() => Math.random() - 0.5);
+  for (const c of shuffled) {
+    const s = shortMeaning(c.meaning);
+    if (!s || used.has(s)) continue;
+    used.add(s);
+    picked.push(s);
+    if (picked.length >= count) break;
+  }
+  const fallbacks = ['加速推进', '显著特征', '潜在影响', '维持平衡', '关键依据'];
+  for (const f of fallbacks) {
+    if (picked.length >= count) break;
+    if (!used.has(f)) {
+      used.add(f);
+      picked.push(f);
+    }
+  }
+  return picked;
+}
+
+export class MapleVocabEngine {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private onHudUpdate: (snap: HudSnapshot) => void;
+  private onOpenNpc: (role: 'shop' | 'mentor' | 'codex') => void;
+  private onOpenWorldMap: () => void;
+
+  private rafId: number | null = null;
+  private lastTime = 0;
+  private elapsed = 0;
+  private viewW = 1280;
+  private viewH = 720;
+  private dpr = 1;
+
+  private save: GameSave;
+  private stats: ComputedStats;
+  private screen: GameScreenState = 'TITLE_MENU';
+
+  private map: MapDef;
+  private stageWords: VocabItem[] = [];
+  private globalFallbackWords: VocabItem[] = [];
+  private wordCursor = 0;
+  private wordsClearedInStage: Set<string> = new Set();
+  private wordsMasteredObjs: VocabItem[] = [];
+  private activeChallenge: WordChallenge | null = null;
+  private challengeCooldown = 0;
+
+  private player: PlayerState;
+  private petVisual: PetVisualState;
+  private petAttackTimer = 1.6;
+  private monsters: MonsterEntity[] = [];
+  private bossShield: BossShieldState = {
+    active: false,
+    wordChallenge: null,
+    orbs: [],
+    triggeredAt60: false,
+    triggeredAt30: false,
+    breakStunTimer: 0,
+    attackTimer: 2.2,
+    patternTimer: 3.4,
+    phase: 1,
+    summonCount: 0,
+    enraged: false,
+    telegraphs: [],
+  };
+  private projectiles: Projectile[] = [];
+  private slashes: SlashEffect[] = [];
+  private drops: LootDrop[] = [];
+  private floatingTexts: FloatingText[] = [];
+  private particles: Particle[] = [];
+  private ambient: AmbientMote[] = [];
+
+  private nextEntityId = 1;
+  private camX = 0;
+  private camY = 0;
+  private shakeTime = 0;
+  private shakePower = 0;
+  private hitstopTimer = 0;
+
+  private kills = 0;
+  private stageExpGained = 0;
+  private stageCoinsGained = 0;
+  private stageResonanceHits = 0;
+  private stageMaxCombo = 0;
+  private stageLeveledUp = false;
+  private combo = 0;
+  private comboTimer = 0;
+  private spawnRespawnTimer = 0;
+  private summary: StageSummary | null = null;
+  private bonusPortalSpawned = false;
+  private bonusRoomEntered = false;
+  private bonusTimeLeft = 0;
+  private savedParentState: {
+    map: MapDef;
+    stageWords: VocabItem[];
+    wordCursor: number;
+    kills: number;
+    playerX: number;
+    playerY: number;
+    monsters: MonsterEntity[];
+    activeChallenge: WordChallenge | null;
+    stageExpGained: number;
+    stageCoinsGained: number;
+    stageResonanceHits: number;
+    stageMaxCombo: number;
+    stageLeveledUp: boolean;
+  } | null = null;
+
+  private toast: { id: number; word?: string; text: string; tone: 'gold' | 'green' | 'amber' | 'sky'; timer: number } | null = null;
+  private toastSeq = 1;
+  private saveVersion = 1;
+  private hudEmitTimer = 0;
+  private lastHudSavePersist = 0;
+  private saveDirty = false;
+  private titleAutoTimer = 0;
+
+  private nearbyNpc: NpcEntity | null = null;
+  private nearbyPortal: Portal | null = null;
+
+  private input: InputState = {
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+    jump: false,
+    attack: false,
+    skillX: false,
+    skillC: false,
+    skillV: false,
+    dash: false,
+  };
+  private prevJump = false;
+  private prevAttack = false;
+  private prevSkillX = false;
+  private prevSkillC = false;
+  private prevSkillV = false;
+  private prevDash = false;
+
+  private boundKeyDown: (e: KeyboardEvent) => void;
+  private boundKeyUp: (e: KeyboardEvent) => void;
+  private boundResize: () => void;
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    callbacks: {
+      onHudUpdate: (snap: HudSnapshot) => void;
+      onOpenNpc: (role: 'shop' | 'mentor' | 'codex') => void;
+      onOpenWorldMap: () => void;
+    },
+  ) {
+    this.canvas = canvas;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Unable to initialize 2D canvas context');
+    this.ctx = ctx;
+    this.onHudUpdate = callbacks.onHudUpdate;
+    this.onOpenNpc = callbacks.onOpenNpc;
+    this.onOpenWorldMap = callbacks.onOpenWorldMap;
+
+    this.save = loadSave();
+    this.stats = computePlayerStats(this.save);
+    rpgAudio.setPrefs(this.save.audio.bgm, this.save.audio.sfx);
+
+    this.map = generateTownMap();
+    this.player = this.createPlayerState(this.map.spawnX, this.map.spawnY);
+    this.petVisual = this.createPetVisual();
+    this.initAmbient();
+    this.centerCameraImmediate();
+
+    // Load a small pool of fallback CET-6 words for distractors
+    void loadUnitById('c1-s1').then((unit) => {
+      if (unit?.words) this.globalFallbackWords = unit.words;
+    });
+
+    this.boundKeyDown = this.handleKeyDown.bind(this);
+    this.boundKeyUp = this.handleKeyUp.bind(this);
+    this.boundResize = this.handleResize.bind(this);
+
+    window.addEventListener('keydown', this.boundKeyDown, { passive: false });
+    window.addEventListener('keyup', this.boundKeyUp);
+    window.addEventListener('resize', this.boundResize);
+
+    this.handleResize();
+    this.emitHud();
+    this.lastTime = performance.now();
+    this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  public getSaveSnapshot(): GameSave {
+    return this.save;
+  }
+
+  public getStatsSnapshot(): ComputedStats {
+    return this.stats;
+  }
+
+  public startNewOrContinue(job?: JobId, playerName?: string): void {
+    rpgAudio.unlock();
+    if (job) {
+      this.save.job = job;
+      const starter = EQUIPMENT_ITEMS.find((i) => i.slot === 'weapon' && i.tier === 1 && i.jobLock === job);
+      if (starter) {
+        if (!this.save.ownedGear.includes(starter.id)) {
+          this.save.ownedGear.push(starter.id);
+        }
+        this.save.equipped.weapon = starter.id;
+      }
+    }
+    if (playerName && playerName.trim()) {
+      this.save.playerName = playerName.trim().slice(0, 12);
+    }
+    this.save.hasStarted = true;
+    this.stats = computePlayerStats(this.save);
+    this.save.hp = this.stats.maxHp;
+    this.save.mp = this.stats.maxMp;
+    this.persistNow();
+    rpgAudio.playClick();
+
+    // Always launch into 星语村 on first entry or resume town/stage
+    if (!this.save.lastMapId || this.save.lastMapId === 'town') {
+      this.enterTown();
+    } else {
+      const ok = BUILTIN_UNIT_SUMMARIES.some((u) => u.id === this.save.lastMapId);
+      if (ok) {
+        void this.enterStage(this.save.lastMapId);
+      } else {
+        this.enterTown();
+      }
+    }
+  }
+
+  public enterTown(): void {
+    rpgAudio.unlock();
+    this.map = generateTownMap();
+    this.save.lastMapId = 'town';
+    this.stageWords = [];
+    this.activeChallenge = null;
+    this.monsters = [];
+    this.projectiles = [];
+    this.slashes = [];
+    this.drops = [];
+    this.floatingTexts = [];
+    this.particles = [];
+    this.resetBossShield();
+    this.bonusPortalSpawned = false;
+    this.bonusRoomEntered = false;
+    this.bonusTimeLeft = 0;
+    this.savedParentState = null;
+    this.stats = computePlayerStats(this.save);
+    this.save.hp = this.stats.maxHp;
+    this.save.mp = this.stats.maxMp;
+    this.player = this.createPlayerState(this.map.spawnX, this.map.spawnY);
+    this.petVisual = this.createPetVisual();
+    this.initAmbient();
+    this.centerCameraImmediate();
+    this.screen = 'PLAYING';
+    this.summary = null;
+    this.combo = 0;
+    this.persistNow();
+    rpgAudio.startBgm(true);
+    this.showToast('回到星语村，生命与法力已回满', 'green');
+    this.emitHud();
+  }
+
+  public async enterStage(stageId: string): Promise<void> {
+    rpgAudio.unlock();
+    const summary = BUILTIN_UNIT_SUMMARIES.find((u) => u.id === stageId);
+    if (!summary) {
+      this.enterTown();
+      return;
+    }
+    const unit = await loadUnitById(stageId);
+    this.map = generateStageMap(summary);
+    this.save.lastMapId = stageId;
+    this.stageWords = unit?.words ? [...unit.words].sort(() => Math.random() - 0.5) : [...this.globalFallbackWords];
+    this.wordCursor = 0;
+    this.wordsClearedInStage = new Set();
+    this.wordsMasteredObjs = [];
+    this.activeChallenge = null;
+    this.challengeCooldown = 1.1;
+
+    this.monsters = [];
+    this.projectiles = [];
+    this.slashes = [];
+    this.drops = [];
+    this.floatingTexts = [];
+    this.particles = [];
+    this.resetBossShield();
+    this.bonusPortalSpawned = false;
+    this.bonusRoomEntered = false;
+    this.bonusTimeLeft = 0;
+    this.savedParentState = null;
+
+    this.kills = 0;
+    this.stageExpGained = 0;
+    this.stageCoinsGained = 0;
+    this.stageResonanceHits = 0;
+    this.stageMaxCombo = 0;
+    this.stageLeveledUp = false;
+    this.combo = 0;
+    this.comboTimer = 0;
+    this.summary = null;
+
+    this.stats = computePlayerStats(this.save);
+    this.save.hp = Math.min(this.stats.maxHp, Math.max(Math.round(this.stats.maxHp * 0.7), this.save.hp));
+    this.save.mp = Math.min(this.stats.maxMp, Math.max(Math.round(this.stats.maxMp * 0.65), this.save.mp));
+
+    this.player = this.createPlayerState(this.map.spawnX, this.map.spawnY);
+    this.petVisual = this.createPetVisual();
+    this.initAmbient();
+    this.spawnInitialMonsters();
+    this.centerCameraImmediate();
+
+    this.screen = 'PLAYING';
+    this.persistNow();
+    rpgAudio.startBgm(false);
+    rpgAudio.playPortal();
+    this.showToast(
+      this.map.isBossStage
+        ? `首领关卡：${this.map.name} · 击破护盾暴击领主！`
+        : `${this.map.name} · 击杀与答题共鸣双倍爽感！`,
+      this.map.isBossStage ? 'amber' : 'sky',
+    );
+    this.emitHud();
+  }
+
+  public setPaused(paused: boolean): void {
+    if (this.screen === 'TITLE_MENU' || this.screen === 'STAGE_CLEAR' || this.screen === 'GAME_OVER') return;
+    this.screen = paused ? 'PAUSED' : 'PLAYING';
+    if (paused) this.clearInputs();
+    this.emitHud();
+  }
+
+  public returnToTitle(): void {
+    this.clearInputs();
+    this.map = generateTownMap();
+    this.player = this.createPlayerState(this.map.spawnX, this.map.spawnY);
+    this.petVisual = this.createPetVisual();
+    this.monsters = [];
+    this.projectiles = [];
+    this.slashes = [];
+    this.drops = [];
+    this.activeChallenge = null;
+    this.screen = 'TITLE_MENU';
+    this.centerCameraImmediate();
+    rpgAudio.stopBgm();
+    this.emitHud();
+  }
+
+  public setTouchInput(key: keyof InputState, pressed: boolean): void {
+    if (pressed) rpgAudio.unlock();
+    this.input[key] = pressed;
+  }
+
+  public triggerInteract(): void {
+    if (this.screen !== 'PLAYING') return;
+    rpgAudio.unlock();
+    if (this.nearbyNpc) {
+      rpgAudio.playClick();
+      this.onOpenNpc(this.nearbyNpc.role);
+      return;
+    }
+    if (this.nearbyPortal) {
+      if (this.nearbyPortal.target === 'town') {
+        this.enterTown();
+      } else if (this.nearbyPortal.target === 'world-map') {
+        this.onOpenWorldMap();
+      } else if (this.nearbyPortal.target === 'next-stage' && this.nearbyPortal.stageId) {
+        void this.enterStage(this.nearbyPortal.stageId);
+      } else if (this.nearbyPortal.target === 'bonus-room') {
+        this.enterBonusRoom();
+      } else if (this.nearbyPortal.target === 'bonus-exit') {
+        this.exitBonusRoom(true);
+      }
+    }
+  }
+
+  public upgradeSkill(skillId: string): boolean {
+    if (getAvailableSkillPoints(this.save) <= 0) return false;
+    const cur = getSkillLevel(this.save, skillId);
+    if (cur >= 5) return false;
+    this.save.skillLevels[skillId] = cur + 1;
+    this.stats = computePlayerStats(this.save);
+    rpgAudio.playClick();
+    this.spawnBurst(this.player.x, this.player.y - 32, '#38BDF8', 12, 'star');
+    this.persistNow();
+    this.emitHud();
+    return true;
+  }
+
+  public upgradePassive(passiveId: string): boolean {
+    if (getAvailableSkillPoints(this.save) <= 0) return false;
+    const cur = getPassiveLevel(this.save, passiveId);
+    if (cur >= 5) return false;
+    this.save.passiveLevels[passiveId] = cur + 1;
+    this.stats = computePlayerStats(this.save);
+    this.save.hp = Math.min(this.stats.maxHp, this.save.hp + 20);
+    this.save.mp = Math.min(this.stats.maxMp, this.save.mp + 10);
+    rpgAudio.playClick();
+    this.spawnBurst(this.player.x, this.player.y - 32, '#FDE047', 12, 'star');
+    this.persistNow();
+    this.emitHud();
+    return true;
+  }
+
+  public resetSkillPoints(): void {
+    this.save.skillLevels = {};
+    this.save.passiveLevels = {};
+    this.stats = computePlayerStats(this.save);
+    this.save.hp = Math.min(this.stats.maxHp, this.save.hp);
+    this.save.mp = Math.min(this.stats.maxMp, this.save.mp);
+    rpgAudio.playPortal();
+    this.showToast('技能点已全部免费重置，可自由重配流派！', 'sky');
+    this.persistNow();
+    this.emitHud();
+  }
+
+  private enterBonusRoom(): void {
+    if (this.map.isBonusRoom || this.bonusRoomEntered) return;
+    this.bonusRoomEntered = true;
+    this.savedParentState = {
+      map: this.map,
+      stageWords: this.stageWords,
+      wordCursor: this.wordCursor,
+      kills: this.kills,
+      playerX: this.player.x,
+      playerY: this.player.y,
+      monsters: this.monsters,
+      activeChallenge: this.activeChallenge,
+      stageExpGained: this.stageExpGained,
+      stageCoinsGained: this.stageCoinsGained,
+      stageResonanceHits: this.stageResonanceHits,
+      stageMaxCombo: this.stageMaxCombo,
+      stageLeveledUp: this.stageLeveledUp,
+    };
+    this.map = generateBonusRoomMap(this.map.id, this.map.stageNumber, this.map.continentId);
+    this.bonusTimeLeft = 28;
+    this.monsters = [];
+    this.projectiles = [];
+    this.slashes = [];
+    this.drops = [];
+    this.activeChallenge = null;
+    this.player = this.createPlayerState(this.map.spawnX, this.map.spawnY);
+    this.petVisual = this.createPetVisual();
+    this.initAmbient();
+    // Spawn golden slimes, sprites, and treasure chests!
+    const bonusBiome = BIOMES.bonus;
+    this.map.monsterSpawns.forEach((sp, idx) => {
+      const arch = bonusBiome.monsters[idx % bonusBiome.monsters.length];
+      const m = this.createMonsterEntity(arch, sp.x, sp.y, sp.platformIndex, false);
+      m.isGolden = true;
+      m.isChest = arch.id === 'b-m3';
+      m.coinReward = Math.round(m.coinReward * 2.8);
+      m.expReward = Math.round(m.expReward * 1.9);
+      this.monsters.push(m);
+    });
+    this.assignResonanceTarget();
+    this.centerCameraImmediate();
+    rpgAudio.playPortal();
+    rpgAudio.playResonanceBurst();
+    this.showToast('✨ 进入隐藏奖励房「星穹秘境」！28 秒狂捞金币与经验！', 'gold');
+    this.emitHud();
+  }
+
+  private exitBonusRoom(manual: boolean): void {
+    if (!this.map.isBonusRoom || !this.savedParentState) {
+      this.enterTown();
+      return;
+    }
+    const parent = this.savedParentState;
+    this.savedParentState = null;
+    this.bonusTimeLeft = 0;
+    this.save.bonusRoomsCleared = (this.save.bonusRoomsCleared ?? 0) + 1;
+    this.saveDirty = true;
+
+    this.map = parent.map;
+    // Remove the bonus portal so player doesn't re-enter infinitely
+    this.map.portals = this.map.portals.filter((pt) => pt.target !== 'bonus-room');
+    this.stageWords = parent.stageWords;
+    this.wordCursor = parent.wordCursor;
+    this.kills = parent.kills;
+    this.monsters = parent.monsters;
+    this.activeChallenge = parent.activeChallenge;
+    this.stageExpGained = Math.max(this.stageExpGained, parent.stageExpGained);
+    this.stageCoinsGained = Math.max(this.stageCoinsGained, parent.stageCoinsGained);
+    this.stageResonanceHits = Math.max(this.stageResonanceHits, parent.stageResonanceHits);
+    this.stageMaxCombo = Math.max(this.stageMaxCombo, parent.stageMaxCombo);
+    this.stageLeveledUp = this.stageLeveledUp || parent.stageLeveledUp;
+
+    this.projectiles = [];
+    this.slashes = [];
+    this.drops = [];
+    this.player = this.createPlayerState(parent.playerX, parent.playerY);
+    this.player.invulnTimer = 1.6;
+    this.petVisual = this.createPetVisual();
+    this.initAmbient();
+    this.centerCameraImmediate();
+    rpgAudio.playPortal();
+    this.showToast(
+      manual ? '已带着秘境宝藏返回原关卡！' : '秘境时间到！已满载宝藏返回原关卡',
+      'gold',
+    );
+    this.persistNow();
+    this.emitHud();
+  }
+
+  public usePotion(id: PotionId): boolean {
+    if (this.screen !== 'PLAYING') return false;
+    const count = this.save.potions[id] ?? 0;
+    if (count <= 0) {
+      this.showToast('药水已用尽，可回星语村补给', 'amber');
+      return false;
+    }
+    const def = POTION_MAP[id];
+    const hpGain = def.hpRestore <= 1 ? Math.round(this.stats.maxHp * def.hpRestore) : def.hpRestore;
+    const mpGain = def.mpRestore <= 1 ? Math.round(this.stats.maxMp * def.mpRestore) : def.mpRestore;
+    if (hpGain > 0 && mpGain === 0 && this.save.hp >= this.stats.maxHp) return false;
+    if (mpGain > 0 && hpGain === 0 && this.save.mp >= this.stats.maxMp) return false;
+
+    this.save.potions[id] = count - 1;
+    this.save.hp = Math.min(this.stats.maxHp, this.save.hp + hpGain);
+    this.save.mp = Math.min(this.stats.maxMp, this.save.mp + mpGain);
+    rpgAudio.playPotion();
+
+    if (hpGain > 0) this.spawnFloatText(this.player.x, this.player.y - 68, `+${hpGain} HP`, '#4ADE80', '#064E3B', 19, false);
+    if (mpGain > 0) this.spawnFloatText(this.player.x + 18, this.player.y - 88, `+${mpGain} MP`, '#60A5FA', '#1E3A8A', 18, false);
+    this.spawnBurst(this.player.x, this.player.y - 30, def.color, 12, 'star');
+    this.persistNow();
+    this.emitHud();
+    return true;
+  }
+
+  public buyPotion(id: PotionId, qty = 1): boolean {
+    const def = POTION_MAP[id];
+    const total = def.price * qty;
+    if (this.save.coins < total) return false;
+    this.save.coins -= total;
+    this.save.potions[id] = (this.save.potions[id] ?? 0) + qty;
+    rpgAudio.playCoin();
+    this.persistNow();
+    this.emitHud();
+    return true;
+  }
+
+  public buyGear(gearId: string): boolean {
+    const item = getEquipmentById(gearId);
+    if (!item || this.save.ownedGear.includes(gearId)) return false;
+    if (this.save.coins < item.price) return false;
+    this.save.coins -= item.price;
+    this.save.ownedGear.push(gearId);
+    if (!item.jobLock || item.jobLock === this.save.job) {
+      this.save.equipped[item.slot] = item.id;
+    }
+    this.stats = computePlayerStats(this.save);
+    this.save.hp = Math.min(this.stats.maxHp, this.save.hp + item.hpBonus);
+    this.save.mp = Math.min(this.stats.maxMp, this.save.mp + item.mpBonus);
+    rpgAudio.playLevelUp();
+    this.persistNow();
+    this.emitHud();
+    return true;
+  }
+
+  public equipGear(gearId: string): boolean {
+    const item = getEquipmentById(gearId);
+    if (!item || !this.save.ownedGear.includes(gearId)) return false;
+    if (item.jobLock && item.jobLock !== this.save.job) return false;
+    this.save.equipped[item.slot] = item.id;
+    this.stats = computePlayerStats(this.save);
+    this.save.hp = Math.min(this.stats.maxHp, this.save.hp);
+    this.save.mp = Math.min(this.stats.maxMp, this.save.mp);
+    rpgAudio.playClick();
+    this.persistNow();
+    this.emitHud();
+    return true;
+  }
+
+  public switchJob(jobId: JobId): void {
+    if (this.save.job === jobId) return;
+    this.save.job = jobId;
+    const starter = EQUIPMENT_ITEMS.find((i) => i.slot === 'weapon' && i.tier === 1 && i.jobLock === jobId);
+    if (starter && !this.save.ownedGear.includes(starter.id)) {
+      this.save.ownedGear.push(starter.id);
+    }
+    const currentWeapon = getEquipmentById(this.save.equipped.weapon);
+    if (currentWeapon?.jobLock && currentWeapon.jobLock !== jobId) {
+      // Equip highest tier owned weapon for new job
+      const owned = this.save.ownedGear
+        .map((id) => getEquipmentById(id))
+        .filter((i): i is NonNullable<typeof i> => !!i && i.slot === 'weapon' && (!i.jobLock || i.jobLock === jobId))
+        .sort((a, b) => b.tier - a.tier);
+      if (owned[0]) this.save.equipped.weapon = owned[0].id;
+    }
+    this.stats = computePlayerStats(this.save);
+    this.save.hp = this.stats.maxHp;
+    this.save.mp = this.stats.maxMp;
+    rpgAudio.playClick();
+    this.spawnBurst(this.player.x, this.player.y - 32, JOBS[jobId].accentColor, 20, 'star');
+    this.showToast(`已切换职业：${JOBS[jobId].name}`, 'sky');
+    this.persistNow();
+    this.emitHud();
+  }
+
+  public advanceJob(): boolean {
+    if (!canAdvanceJob(this.save.level, this.save.jobTier)) return false;
+    this.save.jobTier = (this.save.jobTier + 1) as 2 | 3;
+    this.stats = computePlayerStats(this.save);
+    this.save.hp = this.stats.maxHp;
+    this.save.mp = this.stats.maxMp;
+    rpgAudio.playJobAdvance();
+    this.spawnBurst(this.player.x, this.player.y - 32, '#FDE047', 36, 'star');
+    this.spawnFloatText(this.player.x, this.player.y - 84, `${JOBS[this.save.job].tiers[this.save.jobTier].title}!`, '#FDE047', '#451A03', 26, true);
+    this.showToast(`转职觉醒：${JOBS[this.save.job].tiers[this.save.jobTier].title}！全属性大幅提升`, 'gold');
+    this.persistNow();
+    this.emitHud();
+    return true;
+  }
+
+  public selectOrUnlockPet(petId: string): boolean {
+    const pet = getPetById(petId);
+    if (!pet) return false;
+    if (this.save.unlockedPetIds.includes(petId)) {
+      this.save.activePetId = petId;
+      this.petVisual = this.createPetVisual();
+      this.stats = computePlayerStats(this.save);
+      rpgAudio.playClick();
+      this.showToast(`出战灵伴：${pet.name}`, 'sky');
+      this.persistNow();
+      this.emitHud();
+      return true;
+    }
+    if (this.save.coins < pet.unlockCostCoins) return false;
+    this.save.coins -= pet.unlockCostCoins;
+    this.save.unlockedPetIds.push(petId);
+    this.save.activePetId = petId;
+    this.petVisual = this.createPetVisual();
+    this.stats = computePlayerStats(this.save);
+    rpgAudio.playLevelUp();
+    this.showToast(`结伴成功！${pet.name} 加入冒险`, 'gold');
+    this.persistNow();
+    this.emitHud();
+    return true;
+  }
+
+  public toggleAudio(key: 'bgm' | 'sfx' | 'autoSpeak'): void {
+    this.save.audio[key] = !this.save.audio[key];
+    rpgAudio.setPrefs(this.save.audio.bgm, this.save.audio.sfx);
+    if (key === 'bgm') {
+      if (this.save.audio.bgm && this.screen === 'PLAYING') {
+        rpgAudio.startBgm(this.map.isTown);
+      } else {
+        rpgAudio.stopBgm();
+      }
+    }
+    this.persistNow();
+    this.emitHud();
+  }
+
+  public speakCurrentWord(): void {
+    const target = this.bossShield.active ? this.bossShield.wordChallenge?.word : this.activeChallenge?.word;
+    if (target) rpgAudio.speakWord(target.word);
+  }
+
+  public speakWord(word: string): void {
+    rpgAudio.speakWord(word);
+  }
+
+  public answerChallenge(choiceIndex: number): void {
+    const challenge = this.bossShield.active ? this.bossShield.wordChallenge : this.activeChallenge;
+    if (!challenge || challenge.resolved) return;
+
+    if (choiceIndex === challenge.correctIndex) {
+      challenge.resolved = true;
+      challenge.flashCorrect = true;
+      recordWordResult(this.save, challenge.word.id, true);
+      this.save.totalResonanceHits += 1;
+      this.stageResonanceHits += 1;
+      if (!this.wordsClearedInStage.has(challenge.word.id)) {
+        this.wordsClearedInStage.add(challenge.word.id);
+        this.wordsMasteredObjs.push(challenge.word);
+      }
+      this.saveDirty = true;
+
+      if (this.bossShield.active) {
+        this.breakBossShield(challenge.word);
+      } else {
+        this.triggerResonanceBurst(challenge.word);
+      }
+      this.emitHud();
+    } else {
+      if (!challenge.wrongPickedIndices.includes(choiceIndex)) {
+        challenge.wrongPickedIndices.push(choiceIndex);
+      }
+      recordWordResult(this.save, challenge.word.id, false);
+      recordMistake(this.save, challenge.word, this.map.id, this.map.name);
+      this.saveDirty = true;
+      rpgAudio.playError();
+      this.showToast(
+        `${challenge.word.word}：${shortMeaning(challenge.word.meaning)}（已记入错题簿）`,
+        'amber',
+        challenge.word.word,
+      );
+      this.emitHud();
+    }
+  }
+
+  public refreshSaveFromExternal(): void {
+    this.save = loadSave();
+    this.stats = computePlayerStats(this.save);
+    this.petVisual = this.createPetVisual();
+    rpgAudio.setPrefs(this.save.audio.bgm, this.save.audio.sfx);
+    this.saveVersion += 1;
+    this.emitHud();
+  }
+
+  public hardResetSave(): void {
+    this.save = resetSave();
+    this.stats = computePlayerStats(this.save);
+    this.saveVersion += 1;
+    this.returnToTitle();
+  }
+
+  public destroy(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.saveDirty) {
+      this.persistNow();
+    }
+    window.removeEventListener('keydown', this.boundKeyDown);
+    window.removeEventListener('keyup', this.boundKeyUp);
+    window.removeEventListener('resize', this.boundResize);
+    rpgAudio.destroy();
+  }
+
+  // ===================== INTERNAL HELPERS =====================
+
+  private persistNow(): void {
+    persistSave(this.save);
+    this.saveDirty = false;
+    this.saveVersion += 1;
+  }
+
+  private clearInputs(): void {
+    this.input.left = false;
+    this.input.right = false;
+    this.input.up = false;
+    this.input.down = false;
+    this.input.jump = false;
+    this.input.attack = false;
+    this.input.skillX = false;
+    this.input.skillC = false;
+    this.input.skillV = false;
+    this.input.dash = false;
+  }
+
+  private createPlayerState(x: number, y: number): PlayerState {
+    return {
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      w: PLAYER_W,
+      h: PLAYER_H,
+      facing: 1,
+      grounded: true,
+      coyoteTimer: COYOTE_TIME,
+      jumpBufferTimer: 0,
+      jumpsUsed: 0,
+      dropThroughTimer: 0,
+      climbing: false,
+      climbLadderId: null,
+      attackTimer: 0,
+      attackDuration: 0.2,
+      attackComboStep: 0,
+      attackCooldown: 0,
+      invulnTimer: 0,
+      hurtTimer: 0,
+      walkCycle: 0,
+      skillCooldowns: { X: 0, C: 0, V: 0 },
+      dashCooldown: 0,
+      dashTimer: 0,
+      critBuffTimer: 0,
+      feverTimer: 0,
+      shieldBuffTimer: 0,
+      blinkTrail: [],
+    };
+  }
+
+  private createPetVisual(): PetVisualState {
+    const pet = getPetById(this.save.activePetId);
+    return {
+      x: this.player ? this.player.x - 48 : 600,
+      y: this.player ? this.player.y - 36 : 580,
+      facing: 1,
+      primaryColor: pet?.primaryColor ?? '#D97706',
+      accentColor: pet?.accentColor ?? '#FDE047',
+      name: pet?.name ?? '星栗鼠',
+      kind: pet?.id ?? 'pet-squirrel',
+      hopPhase: 0,
+    };
+  }
+
+  private resetBossShield(): void {
+    this.bossShield = {
+      active: false,
+      wordChallenge: null,
+      orbs: [],
+      triggeredAt60: false,
+      triggeredAt30: false,
+      breakStunTimer: 0,
+      attackTimer: 2.2,
+      patternTimer: 3.4,
+      phase: 1,
+      summonCount: 0,
+      enraged: false,
+      telegraphs: [],
+    };
+  }
+
+  private initAmbient(): void {
+    this.ambient = [];
+    for (let i = 0; i < 34; i++) {
+      this.ambient.push({
+        x: Math.random() * this.map.width,
+        y: Math.random() * (this.map.groundY - 40),
+        vx: -12 - Math.random() * 24,
+        vy: 14 + Math.random() * 26,
+        size: 3 + Math.random() * 4.5,
+        phase: Math.random() * Math.PI * 2,
+        alpha: 0.45 + Math.random() * 0.45,
+      });
+    }
+  }
+
+  private handleResize(): void {
+    const rect = this.canvas.getBoundingClientRect();
+    this.viewW = Math.max(320, rect.width || window.innerWidth);
+    this.viewH = Math.max(240, rect.height || window.innerHeight);
+    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.canvas.width = Math.round(this.viewW * this.dpr);
+    this.canvas.height = Math.round(this.viewH * this.dpr);
+    this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+  }
+
+  private handleKeyDown(e: KeyboardEvent): void {
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', ' '].includes(e.key)) {
+      e.preventDefault();
+    }
+    const k = e.key.toLowerCase();
+    if (this.screen === 'TITLE_MENU') {
+      if (e.key === 'Enter' || e.key === ' ') {
+        this.startNewOrContinue();
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      this.setPaused(this.screen !== 'PAUSED');
+      return;
+    }
+    if (this.screen !== 'PLAYING') return;
+
+    rpgAudio.unlock();
+    if (k === 'arrowleft' || k === 'a') this.input.left = true;
+    if (k === 'arrowright' || k === 'd') this.input.right = true;
+    if (k === 'arrowup' || k === 'w') this.input.up = true;
+    if (k === 'arrowdown' || k === 's') this.input.down = true;
+    if (e.code === 'Space' || k === 'k') this.input.jump = true;
+    if (k === 'z' || k === 'j') this.input.attack = true;
+    if (k === 'x') this.input.skillX = true;
+    if (k === 'c') this.input.skillC = true;
+    if (k === 'v') this.input.skillV = true;
+    if (e.key === 'Shift' || k === 'l') this.input.dash = true;
+
+    if (!e.repeat) {
+      if (k === '1') this.answerChallenge(0);
+      if (k === '2') this.answerChallenge(1);
+      if (k === '3') this.answerChallenge(2);
+      if (k === 'q') this.usePotion(this.save.potions['hp-sm'] > 0 ? 'hp-sm' : this.save.potions['hp-md'] > 0 ? 'hp-md' : 'hp-lg');
+      if (k === 'e') this.usePotion(this.save.potions['mp-sm'] > 0 ? 'mp-sm' : 'elixir');
+      if (k === 'r') this.speakCurrentWord();
+      if (k === 'f' || e.key === 'Enter') this.triggerInteract();
+    }
+  }
+
+  private handleKeyUp(e: KeyboardEvent): void {
+    const k = e.key.toLowerCase();
+    if (k === 'arrowleft' || k === 'a') this.input.left = false;
+    if (k === 'arrowright' || k === 'd') this.input.right = false;
+    if (k === 'arrowup' || k === 'w') this.input.up = false;
+    if (k === 'arrowdown' || k === 's') this.input.down = false;
+    if (e.code === 'Space' || k === 'k') this.input.jump = false;
+    if (k === 'z' || k === 'j') this.input.attack = false;
+    if (k === 'x') this.input.skillX = false;
+    if (k === 'c') this.input.skillC = false;
+    if (k === 'v') this.input.skillV = false;
+    if (e.key === 'Shift' || k === 'l') this.input.dash = false;
+  }
+
+  private nextVocabItem(): VocabItem | null {
+    const pool = this.stageWords.length > 0 ? this.stageWords : this.globalFallbackWords;
+    if (pool.length === 0) return null;
+    const item = pool[this.wordCursor % pool.length];
+    this.wordCursor += 1;
+    return item;
+  }
+
+  private createWordChallenge(isBossShield: boolean): WordChallenge | null {
+    const word = this.nextVocabItem();
+    if (!word) return null;
+    const pool = this.stageWords.length >= 4 ? this.stageWords : [...this.stageWords, ...this.globalFallbackWords];
+    const distractors = pickDistractors(word, pool, 2);
+    const options = [
+      { meaning: shortMeaning(word.meaning), isCorrect: true },
+      ...distractors.map((d) => ({ meaning: d, isCorrect: false })),
+    ].sort(() => Math.random() - 0.5);
+    const correctIndex = options.findIndex((o) => o.isCorrect);
+    return {
+      word,
+      choices: options.map((o, index) => ({ ...o, index })),
+      correctIndex,
+      isBossShield,
+      wrongPickedIndices: [],
+      resolved: false,
+      flashCorrect: false,
+    };
+  }
+
+  private spawnInitialMonsters(): void {
+    const biome = BIOMES[this.map.biomeId];
+    if (this.map.isBossStage) {
+      // Spawn Boss on right ground + 2 escorts
+      const boss = this.createMonsterEntity(biome.boss, this.map.width * 0.66, this.map.groundY, 0, true);
+      this.monsters.push(boss);
+      this.spawnRegularMonster(1);
+      this.spawnRegularMonster(3);
+    } else {
+      const count = Math.min(8, this.map.monsterSpawns.length);
+      for (let i = 0; i < count; i++) {
+        this.spawnRegularMonster(i);
+      }
+      this.assignResonanceTarget();
+    }
+  }
+
+  private spawnRegularMonster(spawnIdx: number): void {
+    if (this.map.isTown || this.map.monsterSpawns.length === 0) return;
+    const biome = BIOMES[this.map.biomeId];
+    const anchor = this.map.monsterSpawns[spawnIdx % this.map.monsterSpawns.length];
+    const plat = this.map.platforms[anchor.platformIndex] ?? this.map.platforms[0];
+    const arch = biome.monsters[Math.floor(Math.random() * biome.monsters.length)];
+    const x = clamp(anchor.x + (Math.random() - 0.5) * 90, plat.x + 48, plat.x + plat.w - 48);
+    const m = this.createMonsterEntity(arch, x, plat.y, anchor.platformIndex, false);
+    this.monsters.push(m);
+  }
+
+  private createMonsterEntity(
+    archetype: MonsterEntity['archetype'],
+    x: number,
+    groundY: number,
+    platformIndex: number,
+    isBoss: boolean,
+  ): MonsterEntity {
+    const plat = this.map.platforms[platformIndex] ?? this.map.platforms[0];
+    const stagePower = 1 + (this.map.stageNumber - 1) * 0.14 + (this.map.continentId ? (Number(this.map.continentId[1]) - 1) * 0.22 : 0);
+    const maxHp = Math.round((isBoss ? 120 : 48) * archetype.hpMul * stagePower);
+    const atk = Math.round((isBoss ? 18 : 11) * archetype.atkMul * Math.pow(stagePower, 0.72));
+    const w = Math.round(46 * archetype.size);
+    const h = Math.round(44 * archetype.size);
+    const baseY = archetype.flying && !isBoss ? groundY - 54 - Math.random() * 24 : groundY;
+    const word = !isBoss ? this.nextVocabItem() : null;
+
+    return {
+      id: this.nextEntityId++,
+      archetype,
+      x,
+      y: baseY,
+      vx: (Math.random() > 0.5 ? 1 : -1) * archetype.speed * 0.6,
+      vy: 0,
+      w,
+      h,
+      facing: Math.random() > 0.5 ? 1 : -1,
+      hp: maxHp,
+      maxHp,
+      atk,
+      expReward: Math.round((isBoss ? 220 : 28) * Math.pow(stagePower, 0.85)),
+      coinReward: Math.round((isBoss ? 160 : 18) * Math.pow(stagePower, 0.75)),
+      patrolMinX: plat.x + 36,
+      patrolMaxX: plat.x + plat.w - 36,
+      groundY,
+      baseY,
+      stateTimer: 1 + Math.random() * 2,
+      hitFlash: 0,
+      knockbackTimer: 0,
+      stunTimer: 0,
+      hopPhase: Math.random() * Math.PI * 2,
+      wordId: word?.id,
+      wordText: word?.word,
+      isResonanceTarget: false,
+      isBoss,
+    };
+  }
+
+  private assignResonanceTarget(): void {
+    const regulars = this.monsters.filter((m) => !m.isBoss && m.hp > 0);
+    for (const m of regulars) m.isResonanceTarget = false;
+    if (regulars.length === 0) {
+      this.activeChallenge = null;
+      return;
+    }
+    const target = regulars[Math.floor(Math.random() * regulars.length)];
+    target.isResonanceTarget = true;
+    const ch = this.createWordChallenge(false);
+    if (ch) {
+      target.wordId = ch.word.id;
+      target.wordText = ch.word.word;
+      this.activeChallenge = ch;
+      if (this.save.audio.autoSpeak && this.screen === 'PLAYING') {
+        rpgAudio.speakWord(ch.word.word);
+      }
+    }
+  }
+
+  // ===================== MAIN LOOP =====================
+
+  private loop = (now: number): void => {
+    const rawDt = (now - this.lastTime) / 1000;
+    this.lastTime = now;
+    const dt = Math.min(0.05, Math.max(0.001, rawDt));
+
+    if (this.screen === 'TITLE_MENU') {
+      this.elapsed += dt;
+      this.updateTitleDemo(dt);
+      this.render();
+    } else if (this.screen === 'PLAYING') {
+      this.elapsed += dt;
+      if (this.hitstopTimer > 0) {
+        this.hitstopTimer -= dt;
+      } else {
+        this.update(dt);
+      }
+      this.render();
+    } else {
+      // Keep rendering static paused/clear/gameover backdrop smoothly
+      this.elapsed += dt * 0.35;
+      this.updateAmbient(dt * 0.3);
+      this.render();
+    }
+
+    this.rafId = requestAnimationFrame(this.loop);
+  };
+
+  private updateTitleDemo(dt: number): void {
+    this.titleAutoTimer += dt;
+    // Gentle scenic camera pan across 星语村 behind the title menu
+    const targetX = 320 + (Math.sin(this.titleAutoTimer * 0.22) * 0.5 + 0.5) * 440;
+    this.camX += (targetX - this.camX) * dt * 1.4;
+    this.camY = Math.max(0, this.map.groundY - this.viewH * 0.78);
+    this.player.walkCycle += dt * 4;
+    this.player.x = 660 + Math.sin(this.titleAutoTimer * 0.6) * 58;
+    this.player.facing = Math.cos(this.titleAutoTimer * 0.6) >= 0 ? 1 : -1;
+    this.updatePet(dt);
+    this.updateAmbient(dt);
+  }
+
+  private update(dt: number): void {
+    this.updatePlayer(dt);
+    this.updatePet(dt);
+    this.updateMonsters(dt);
+    this.updateBossShield(dt);
+    this.updateProjectiles(dt);
+    this.updateSlashes(dt);
+    this.updateDrops(dt);
+    this.updateParticles(dt);
+    this.updateFloatingTexts(dt);
+    this.updateAmbient(dt);
+    this.updateCamera(dt);
+    this.updateNearbyInteractables();
+
+    // Timers
+    if (this.comboTimer > 0) {
+      this.comboTimer -= dt;
+      if (this.comboTimer <= 0) this.combo = 0;
+    }
+    if (this.toast) {
+      this.toast.timer -= dt;
+      if (this.toast.timer <= 0) this.toast = null;
+    }
+    if (this.shakeTime > 0) this.shakeTime = Math.max(0, this.shakeTime - dt);
+
+    // Passive MP regen (boosted by Mage passive)
+    this.save.mp = Math.min(this.stats.maxMp, this.save.mp + ((this.map.isTown ? 12 : 3.2) + this.stats.mpRegenBonus) * dt);
+
+    // Bonus room countdown
+    if (this.map.isBonusRoom) {
+      this.bonusTimeLeft = Math.max(0, this.bonusTimeLeft - dt);
+      if (this.bonusTimeLeft <= 0) {
+        this.exitBonusRoom(false);
+        return;
+      }
+      if (this.monsters.length < 4) {
+        this.spawnRespawnTimer -= dt;
+        if (this.spawnRespawnTimer <= 0) {
+          this.spawnRespawnTimer = 1.4;
+          const idx = Math.floor(Math.random() * this.map.monsterSpawns.length);
+          const sp = this.map.monsterSpawns[idx];
+          const arch = BIOMES.bonus.monsters[Math.floor(Math.random() * BIOMES.bonus.monsters.length)];
+          const gm = this.createMonsterEntity(arch, sp.x, sp.y, sp.platformIndex, false);
+          gm.isGolden = true;
+          gm.isChest = arch.id === 'b-m3';
+          gm.coinReward = Math.round(gm.coinReward * 2.5);
+          gm.expReward = Math.round(gm.expReward * 1.8);
+          this.monsters.push(gm);
+        }
+      }
+    }
+
+    // Trigger hidden bonus room portal in regular stages
+    if (
+      !this.map.isTown &&
+      !this.map.isBossStage &&
+      !this.map.isBonusRoom &&
+      !this.bonusPortalSpawned &&
+      !this.bonusRoomEntered &&
+      (this.kills >= Math.min(4, Math.ceil(this.map.killGoal * 0.4)) || this.combo >= 6)
+    ) {
+      this.spawnBonusRoomPortal();
+    }
+
+    // Maintain healthy monster density in hunting maps
+    if (!this.map.isTown && !this.map.isBossStage && !this.map.isBonusRoom && this.monsters.length < 7) {
+      this.spawnRespawnTimer -= dt;
+      if (this.spawnRespawnTimer <= 0) {
+        this.spawnRespawnTimer = 2.0;
+        const idx = Math.floor(Math.random() * this.map.monsterSpawns.length);
+        this.spawnRegularMonster(idx);
+      }
+    }
+
+    // Refresh non-blocking vocabulary challenge
+    if (!this.map.isTown && !this.bossShield.active && !this.activeChallenge) {
+      this.challengeCooldown -= dt;
+      if (this.challengeCooldown <= 0) {
+        this.challengeCooldown = 1.6;
+        if (this.map.isBossStage) {
+          const ch = this.createWordChallenge(false);
+          if (ch) this.activeChallenge = ch;
+        } else {
+          this.assignResonanceTarget();
+        }
+      }
+    }
+
+    // Periodic save flush
+    this.lastHudSavePersist += dt;
+    if (this.saveDirty && this.lastHudSavePersist > 2.5) {
+      this.lastHudSavePersist = 0;
+      this.persistNow();
+    }
+
+    this.hudEmitTimer += dt;
+    if (this.hudEmitTimer >= 0.08) {
+      this.hudEmitTimer = 0;
+      this.emitHud();
+    }
+  }
+
+  private updatePlayer(dt: number): void {
+    const p = this.player;
+    const job = JOBS[this.save.job];
+
+    // Cooldowns
+    p.attackCooldown = Math.max(0, p.attackCooldown - dt);
+    p.attackTimer = Math.max(0, p.attackTimer - dt);
+    p.invulnTimer = Math.max(0, p.invulnTimer - dt);
+    p.hurtTimer = Math.max(0, p.hurtTimer - dt);
+    p.dropThroughTimer = Math.max(0, p.dropThroughTimer - dt);
+    p.shieldBuffTimer = Math.max(0, p.shieldBuffTimer - dt);
+    if (p.feverTimer > 0) {
+      p.feverTimer = Math.max(0, p.feverTimer - dt);
+      if (p.feverTimer === 0) this.save.fever = 0;
+      else this.save.fever = Math.round((p.feverTimer / FEVER_DURATION) * 100);
+    }
+
+    p.skillCooldowns.X = Math.max(0, p.skillCooldowns.X - dt);
+    p.skillCooldowns.C = Math.max(0, p.skillCooldowns.C - dt);
+    p.skillCooldowns.V = Math.max(0, p.skillCooldowns.V - dt);
+    p.dashCooldown = Math.max(0, p.dashCooldown - dt);
+    p.dashTimer = Math.max(0, p.dashTimer - dt);
+    p.critBuffTimer = Math.max(0, p.critBuffTimer - dt);
+    p.blinkTrail = p.blinkTrail.filter((t) => {
+      t.life -= dt;
+      return t.life > 0;
+    });
+
+    const jumpJustPressed = this.input.jump && !this.prevJump;
+    const attackPressed = this.input.attack;
+    const skillXJust = this.input.skillX && !this.prevSkillX;
+    const skillCJust = this.input.skillC && !this.prevSkillC;
+    const skillVJust = this.input.skillV && !this.prevSkillV;
+    const dashJust = this.input.dash && !this.prevDash;
+    this.prevJump = this.input.jump;
+    this.prevAttack = this.input.attack;
+    this.prevSkillX = this.input.skillX;
+    this.prevSkillC = this.input.skillC;
+    this.prevSkillV = this.input.skillV;
+    this.prevDash = this.input.dash;
+
+    // Ladder / rope detection
+    const nearLadder = this.map.ladders.find(
+      (l) => Math.abs(p.x - l.x) < 26 && p.y >= l.yTop - 8 && p.y <= l.yBottom + 14,
+    );
+
+    if (!p.climbing && nearLadder && (this.input.up || (this.input.down && p.y < nearLadder.yBottom - 10))) {
+      p.climbing = true;
+      p.climbLadderId = nearLadder.id;
+      p.x = nearLadder.x;
+      p.vx = 0;
+      p.vy = 0;
+      p.jumpsUsed = 0;
+    }
+
+    if (p.climbing) {
+      const lad = this.map.ladders.find((l) => l.id === p.climbLadderId);
+      if (!lad) {
+        p.climbing = false;
+      } else {
+        p.x = lad.x;
+        p.vx = 0;
+        const climbSpeed = 240;
+        if (this.input.up) p.vy = -climbSpeed;
+        else if (this.input.down) p.vy = climbSpeed;
+        else p.vy = 0;
+        p.y += p.vy * dt;
+        p.walkCycle += Math.abs(p.vy) * dt * 0.05;
+
+        if (p.y <= lad.yTop) {
+          p.y = lad.yTop;
+          p.climbing = false;
+          p.grounded = true;
+          p.vy = 0;
+        } else if (p.y >= lad.yBottom) {
+          p.y = lad.yBottom;
+          p.climbing = false;
+          p.grounded = true;
+          p.vy = 0;
+        }
+        if (jumpJustPressed) {
+          p.climbing = false;
+          p.vy = -job.jumpVel * 0.85;
+          p.jumpsUsed = 1;
+          if (this.input.left) p.vx = -this.stats.moveSpeed;
+          if (this.input.right) p.vx = this.stats.moveSpeed;
+          rpgAudio.playJump();
+        }
+      }
+    } else {
+      // Horizontal movement
+      const speedMul = p.feverTimer > 0 ? 1.24 : 1;
+      const moveDir = (this.input.right ? 1 : 0) - (this.input.left ? 1 : 0);
+      if (moveDir !== 0) {
+        p.facing = moveDir as 1 | -1;
+        const targetVx = moveDir * this.stats.moveSpeed * speedMul;
+        const accel = p.grounded ? 18 : 11;
+        p.vx += (targetVx - p.vx) * Math.min(1, accel * dt);
+        if (p.grounded) p.walkCycle += Math.abs(p.vx) * dt * 0.042;
+      } else {
+        const friction = p.grounded ? 16 : 4;
+        p.vx += (0 - p.vx) * Math.min(1, friction * dt);
+        if (Math.abs(p.vx) < 8) p.vx = 0;
+      }
+
+      // Coyote time & jump buffering
+      if (p.grounded) {
+        p.coyoteTimer = COYOTE_TIME;
+        p.jumpsUsed = 0;
+      } else {
+        p.coyoteTimer = Math.max(0, p.coyoteTimer - dt);
+      }
+
+      if (jumpJustPressed) {
+        // Drop through one-way platform
+        if (this.input.down && p.grounded && p.y < this.map.groundY - 12) {
+          p.dropThroughTimer = 0.24;
+          p.grounded = false;
+          p.y += 4;
+          p.vy = 110;
+        } else {
+          p.jumpBufferTimer = JUMP_BUFFER;
+        }
+      } else {
+        p.jumpBufferTimer = Math.max(0, p.jumpBufferTimer - dt);
+      }
+
+      if (p.jumpBufferTimer > 0) {
+        if (p.coyoteTimer > 0) {
+          p.vy = -job.jumpVel;
+          p.grounded = false;
+          p.coyoteTimer = 0;
+          p.jumpBufferTimer = 0;
+          p.jumpsUsed = 1;
+          rpgAudio.playJump();
+          this.spawnBurst(p.x, p.y, '#E2E8F0', 6, 'circle');
+        } else if (job.doubleJump && p.jumpsUsed < job.mobility.maxJumps) {
+          p.vy = -job.jumpVel * (this.save.job === 'thief' && p.jumpsUsed === 2 ? 0.88 : 0.92);
+          p.jumpBufferTimer = 0;
+          p.jumpsUsed += 1;
+          rpgAudio.playDoubleJump();
+          this.spawnBurst(p.x, p.y - 6, job.accentColor, 10, 'star');
+          p.blinkTrail.push({ x: p.x, y: p.y, life: 0.24 });
+
+          // Archer air trait: double jump fires two feather darts downward!
+          if (this.save.job === 'archer' && !this.map.isTown) {
+            for (const vxOff of [-120, 120]) {
+              this.projectiles.push({
+                id: this.nextEntityId++,
+                fromPlayer: true,
+                kind: 'feather',
+                x: p.x,
+                y: p.y - 12,
+                vx: p.facing * 90 + vxOff,
+                vy: 560,
+                radius: 9,
+                damage: Math.round(this.stats.atk * 0.72),
+                isCrit: Math.random() < this.stats.critRate,
+                pierce: 1 + this.stats.extraPierce,
+                hitIds: new Set(),
+                life: 0.55,
+                maxLife: 0.55,
+                color: '#86EFAC',
+                rotation: Math.PI / 2,
+              });
+            }
+          }
+        }
+      }
+
+      // Gravity (Mage slow-fall while holding Jump!)
+      const isMageFloat = this.save.job === 'mage' && !p.grounded && p.vy > 0 && this.input.jump;
+      const gravityMul = isMageFloat ? 0.26 : 1;
+      const maxFallNow = isMageFloat ? 140 : MAX_FALL;
+      p.vy = Math.min(maxFallNow, p.vy + GRAVITY * gravityMul * dt);
+      const prevY = p.y;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.x = clamp(p.x, 34, this.map.width - 34);
+      if (isMageFloat && Math.random() < 0.35) {
+        this.particles.push({
+          x: p.x + (Math.random() - 0.5) * 20,
+          y: p.y - 6,
+          vx: (Math.random() - 0.5) * 30,
+          vy: 40,
+          size: 3.5,
+          color: '#7DD3FC',
+          alpha: 0.85,
+          life: 0.28,
+          maxLife: 0.28,
+          gravity: 0,
+          shape: 'star',
+        });
+      }
+
+      // Platform landing
+      p.grounded = false;
+      for (const plat of this.map.platforms) {
+        if (p.x + p.w * 0.35 > plat.x && p.x - p.w * 0.35 < plat.x + plat.w) {
+          if (plat.oneWay && p.dropThroughTimer > 0) continue;
+          if (p.vy >= 0 && prevY <= plat.y + 10 && p.y >= plat.y) {
+            p.y = plat.y;
+            p.vy = 0;
+            p.grounded = true;
+            break;
+          }
+        }
+      }
+      if (p.y > this.map.groundY) {
+        p.y = this.map.groundY;
+        p.vy = 0;
+        p.grounded = true;
+      }
+    }
+
+    // Mobility Skill (Shift / L)
+    if (dashJust && !p.climbing) {
+      this.performMobilityDash();
+    }
+
+    // Basic Attack
+    if ((attackPressed || this.prevAttack) && p.attackCooldown <= 0 && !p.climbing) {
+      this.performBasicAttack();
+    }
+
+    // Skills
+    if (!p.climbing) {
+      if (skillXJust) this.performSkill('X');
+      if (skillCJust) this.performSkill('C');
+      if (skillVJust) this.performSkill('V');
+    }
+  }
+
+  private performMobilityDash(): void {
+    const p = this.player;
+    const job = JOBS[this.save.job];
+    if (p.dashCooldown > 0) return;
+
+    p.dashCooldown = job.mobility.cooldown * this.stats.dashCdMul;
+    p.dashTimer = 0.22;
+    const startX = p.x;
+    const startY = p.y;
+
+    if (this.save.job === 'warrior') {
+      // 重盾冲锋: bash forward, knock back enemies & gain shield!
+      rpgAudio.playSlash();
+      p.shieldBuffTimer = Math.max(p.shieldBuffTimer, 2.2 + this.stats.shieldDurBonus);
+      p.invulnTimer = Math.max(p.invulnTimer, 0.32);
+      p.x = clamp(p.x + p.facing * 150, 40, this.map.width - 40);
+      p.vx = p.facing * 240;
+      p.blinkTrail.push({ x: startX, y: startY, life: 0.28 }, { x: (startX + p.x) * 0.5, y: p.y, life: 0.24 });
+      this.slashes.push({ x: p.x, y: p.y - 28, facing: p.facing, radius: 110, color: '#F59E0B', accent: '#FEF08A', kind: 'thrust', life: 0.24, maxLife: 0.24 });
+      this.hitArea((startX + p.x) * 0.5, p.y - 30, 120, 74, Math.round(this.stats.atk * 1.4), true, 360, 0.45);
+      this.spawnFloatText(p.x, p.y - 76, '重盾冲锋!', '#FDE68A', '#78350F', 16, false);
+    } else if (this.save.job === 'mage') {
+      // 星界瞬步: blink forward or upward if holding Up
+      rpgAudio.playPortal();
+      p.invulnTimer = Math.max(p.invulnTimer, 0.42);
+      p.blinkTrail.push({ x: startX, y: startY, life: 0.36 });
+      if (this.input.up) {
+        p.y = Math.max(120, p.y - 165);
+        p.vy = -120;
+      } else {
+        p.x = clamp(p.x + p.facing * 215, 40, this.map.width - 40);
+      }
+      this.spawnBurst(startX, startY - 30, '#7DD3FC', 10, 'star');
+      this.spawnBurst(p.x, p.y - 30, '#A78BFA', 14, 'star');
+    } else if (this.save.job === 'archer') {
+      // 风翼翻滚: nimble roll forward with crit buff
+      rpgAudio.playDoubleJump();
+      p.invulnTimer = Math.max(p.invulnTimer, 0.38);
+      p.critBuffTimer = 2.4;
+      p.x = clamp(p.x + p.facing * 175, 40, this.map.width - 40);
+      p.vx = p.facing * 260;
+      p.blinkTrail.push({ x: startX, y: startY, life: 0.28 }, { x: (startX + p.x) * 0.5, y: p.y, life: 0.22 });
+      this.spawnBurst(p.x, p.y - 20, '#34D399', 10, 'circle');
+      this.spawnFloatText(p.x, p.y - 76, '暴击提升!', '#86EFAC', '#064E3B', 15, false);
+    } else {
+      // 暗影疾闪: ultra-fast shadow step passing through foes
+      rpgAudio.playStar();
+      p.invulnTimer = Math.max(p.invulnTimer, 0.4);
+      p.x = clamp(p.x + p.facing * 225, 40, this.map.width - 40);
+      p.blinkTrail.push(
+        { x: startX, y: startY, life: 0.34 },
+        { x: startX + (p.x - startX) * 0.35, y: p.y, life: 0.3 },
+        { x: startX + (p.x - startX) * 0.7, y: p.y, life: 0.26 },
+      );
+      this.slashes.push({ x: (startX + p.x) * 0.5, y: p.y - 28, facing: p.facing, radius: 110, color: '#E879F9', accent: '#FFFFFF', kind: 'cross', life: 0.22, maxLife: 0.22 });
+      this.hitArea((startX + p.x) * 0.5, p.y - 30, 125, 68, Math.round(this.stats.atk * 1.1), Math.random() < this.stats.critRate + 0.25, 160);
+    }
+    this.emitHud();
+  }
+
+  private spawnBonusRoomPortal(): void {
+    this.bonusPortalSpawned = true;
+    const upper = this.map.platforms.find((pt) => pt.y < this.map.groundY - 120) ?? this.map.platforms[1];
+    const px = upper ? upper.x + upper.w * 0.5 : this.map.width * 0.5;
+    const py = upper ? upper.y : this.map.groundY;
+    this.map.portals.push({
+      id: 'p-secret-bonus',
+      x: px,
+      y: py,
+      label: '✨ 星穹秘境',
+      sublabel: '隐藏奖励房 · 按 F 进入',
+      target: 'bonus-room',
+      color: '#FDE047',
+    });
+    rpgAudio.playResonanceBurst();
+    this.spawnBurst(px, py - 40, '#FDE047', 26, 'star');
+    this.showToast('✨ 隐藏奖励房「星穹秘境」光门开启！快去上方平台进入', 'gold');
+  }
+
+  private performBasicAttack(): void {
+    const p = this.player;
+    const job = JOBS[this.save.job];
+    const feverMul = p.feverTimer > 0 ? 1.55 : 1;
+    p.attackCooldown = job.attackCooldown * (p.feverTimer > 0 ? 0.72 : 1);
+    p.attackDuration = Math.min(0.24, p.attackCooldown * 0.9);
+    p.attackTimer = p.attackDuration;
+    p.attackComboStep = (p.attackComboStep + 1) % 3;
+
+    const dmg = Math.round(this.stats.atk * (1 + p.attackComboStep * 0.08) * feverMul);
+    const isCrit = Math.random() < this.stats.critRate + (p.feverTimer > 0 ? 0.25 : 0) + (p.critBuffTimer > 0 ? 0.28 : 0);
+
+    if (this.save.job === 'warrior') {
+      rpgAudio.playSlash();
+      this.slashes.push({
+        x: p.x + p.facing * 26,
+        y: p.y - 30,
+        facing: p.facing,
+        radius: p.feverTimer > 0 ? 128 : 104,
+        color: job.primaryColor,
+        accent: job.accentColor,
+        kind: p.attackComboStep === 2 ? 'thrust' : 'arc',
+        life: 0.2,
+        maxLife: 0.2,
+      });
+      this.hitArea(p.x + p.facing * 56, p.y - 30, 96, 72, dmg, isCrit, 240);
+      this.checkOrbSlashHit(p.x + p.facing * 56, p.y - 30, 88);
+    } else if (this.save.job === 'mage') {
+      rpgAudio.playMagic();
+      this.projectiles.push({
+        id: this.nextEntityId++,
+        fromPlayer: true,
+        kind: 'bolt',
+        x: p.x + p.facing * 28,
+        y: p.y - 32,
+        vx: p.facing * 590,
+        vy: 0,
+        radius: p.feverTimer > 0 ? 16 : 12,
+        damage: dmg,
+        isCrit,
+        pierce: (p.feverTimer > 0 ? 3 : 1) + this.stats.extraPierce,
+        hitIds: new Set(),
+        life: 0.72,
+        maxLife: 0.72,
+        color: job.accentColor,
+        rotation: 0,
+      });
+    } else if (this.save.job === 'archer') {
+      rpgAudio.playArrow();
+      const count = p.feverTimer > 0 ? 2 : 1;
+      for (let i = 0; i < count; i++) {
+        this.projectiles.push({
+          id: this.nextEntityId++,
+          fromPlayer: true,
+          kind: 'arrow',
+          x: p.x + p.facing * 24,
+          y: p.y - 32 + (i === 1 ? -10 : 0),
+          vx: p.facing * 760,
+          vy: 0,
+          radius: 9,
+          damage: dmg,
+          isCrit,
+          pierce: 1 + this.stats.extraPierce,
+          hitIds: new Set(),
+          life: 0.65,
+          maxLife: 0.65,
+          color: job.accentColor,
+          rotation: p.facing === 1 ? 0 : Math.PI,
+        });
+      }
+    } else {
+      // Thief throws spinning star
+      rpgAudio.playStar();
+      this.projectiles.push({
+        id: this.nextEntityId++,
+        fromPlayer: true,
+        kind: 'star',
+        x: p.x + p.facing * 24,
+        y: p.y - 30,
+        vx: p.facing * 680,
+        vy: 0,
+        radius: 10,
+        damage: dmg,
+        isCrit,
+        pierce: (p.feverTimer > 0 ? 2 : 1) + this.stats.extraPierce,
+        hitIds: new Set(),
+        life: 0.56,
+        maxLife: 0.56,
+        color: job.accentColor,
+        rotation: 0,
+      });
+    }
+  }
+
+  private performSkill(key: 'X' | 'C' | 'V'): void {
+    const p = this.player;
+    const job = JOBS[this.save.job];
+    const skill = job.skills.find((s) => s.key === key);
+    if (!skill) return;
+
+    if (this.save.jobTier < skill.minTier) {
+      this.showToast(`达到 5 级并二转后解锁「${skill.name}」`, 'amber');
+      return;
+    }
+    const skillLv = getSkillLevel(this.save, skill.id);
+    const mpCost = Math.max(6, skill.mpCost - Math.floor((skillLv - 1) / 2));
+    if (p.skillCooldowns[key] > 0) return;
+    if (this.save.mp < mpCost) {
+      this.showToast('法力值不足，按 E 使用蓝药！', 'sky');
+      return;
+    }
+
+    this.save.mp -= mpCost;
+    const lvCdMul = Math.max(0.75, 1 - (skillLv - 1) * 0.05);
+    p.skillCooldowns[key] = skill.cooldown * this.stats.skillCdMul * lvCdMul;
+    p.attackTimer = 0.28;
+    const feverMul = p.feverTimer > 0 ? 1.6 : 1;
+    const lvDmgMul = 1 + (skillLv - 1) * 0.2;
+    const base = this.stats.atk * feverMul * lvDmgMul;
+
+    if (this.save.job === 'warrior') {
+      if (key === 'X') {
+        rpgAudio.playSlash();
+        this.slashes.push({ x: p.x + p.facing * 36, y: p.y - 34, facing: p.facing, radius: 155, color: '#F59E0B', accent: '#FEF08A', kind: 'arc', life: 0.28, maxLife: 0.28 });
+        this.hitArea(p.x + p.facing * 80, p.y - 34, 150, 95, Math.round(base * 2.1), Math.random() < this.stats.critRate + 0.15, 340);
+        this.addShake(5, 0.12);
+      } else if (key === 'C') {
+        rpgAudio.playSlash();
+        p.shieldBuffTimer = 3.5 + this.stats.shieldDurBonus;
+        this.slashes.push({ x: p.x, y: p.y - 30, facing: p.facing, radius: 150, color: '#FB7185', accent: '#FDE68A', kind: 'shockwave', life: 0.36, maxLife: 0.36 });
+        this.hitArea(p.x, p.y - 30, 165, 95, Math.round(base * 2.4), true, 360);
+        this.spawnFloatText(p.x, p.y - 78, '护盾展开', '#FDE68A', '#78350F', 16, false);
+        this.addShake(7, 0.18);
+      } else {
+        rpgAudio.playResonanceBurst();
+        this.slashes.push({ x: p.x + p.facing * 90, y: p.y - 20, facing: p.facing, radius: 220, color: '#FACC15', accent: '#FFFFFF', kind: 'pillar', life: 0.45, maxLife: 0.45 });
+        this.hitArea(p.x + p.facing * 90, p.y - 60, 230, 170, Math.round(base * 3.8), true, 420, 1.5);
+        this.addShake(11, 0.28);
+      }
+    } else if (this.save.job === 'mage') {
+      if (key === 'X') {
+        rpgAudio.playMagic();
+        this.slashes.push({ x: p.x, y: p.y - 30, facing: p.facing, radius: 185, color: '#38BDF8', accent: '#E0F2FE', kind: 'shockwave', life: 0.38, maxLife: 0.38 });
+        this.hitArea(p.x, p.y - 30, 195, 110, Math.round(base * 2.0), Math.random() < this.stats.critRate + 0.15, 220, 0.9);
+      } else if (key === 'C') {
+        rpgAudio.playPortal();
+        const originX = p.x;
+        p.blinkTrail.push({ x: p.x, y: p.y, life: 0.35 });
+        p.x = clamp(p.x + p.facing * 210, 44, this.map.width - 44);
+        p.invulnTimer = Math.max(p.invulnTimer, 0.45);
+        this.projectiles.push({
+          id: this.nextEntityId++,
+          fromPlayer: true,
+          kind: 'nova',
+          x: originX,
+          y: p.y - 32,
+          vx: 0,
+          vy: 0,
+          radius: 90,
+          damage: Math.round(base * 2.2),
+          isCrit: true,
+          pierce: 99,
+          hitIds: new Set(),
+          life: 0.45,
+          maxLife: 0.45,
+          color: '#A78BFA',
+          rotation: 0,
+        });
+        this.spawnBurst(p.x, p.y - 30, '#7DD3FC', 16, 'star');
+      } else {
+        rpgAudio.playResonanceBurst();
+        for (let i = -2; i <= 2; i++) {
+          this.projectiles.push({
+            id: this.nextEntityId++,
+            fromPlayer: true,
+            kind: 'wave',
+            x: clamp(p.x + p.facing * 120 + i * 110, 40, this.map.width - 40),
+            y: p.y - 260 - Math.abs(i) * 40,
+            vx: p.facing * 160,
+            vy: 640,
+            radius: 32,
+            damage: Math.round(base * 3.1),
+            isCrit: true,
+            pierce: 99,
+            hitIds: new Set(),
+            life: 0.9,
+            maxLife: 0.9,
+            color: '#60A5FA',
+            rotation: 0,
+          });
+        }
+        this.addShake(10, 0.25);
+      }
+    } else if (this.save.job === 'archer') {
+      if (key === 'X') {
+        rpgAudio.playArrow();
+        for (const vy of [-130, 0, 130]) {
+          this.projectiles.push({
+            id: this.nextEntityId++,
+            fromPlayer: true,
+            kind: 'arrow',
+            x: p.x + p.facing * 26,
+            y: p.y - 32,
+            vx: p.facing * 790,
+            vy,
+            radius: 10,
+            damage: Math.round(base * 1.45),
+            isCrit: Math.random() < this.stats.critRate + 0.2,
+            pierce: 2,
+            hitIds: new Set(),
+            life: 0.68,
+            maxLife: 0.68,
+            color: '#84CC16',
+            rotation: Math.atan2(vy, p.facing * 790),
+          });
+        }
+      } else if (key === 'C') {
+        rpgAudio.playDoubleJump();
+        p.vx = -p.facing * 390;
+        p.vy = -410;
+        p.grounded = false;
+        this.projectiles.push({
+          id: this.nextEntityId++,
+          fromPlayer: true,
+          kind: 'arrow',
+          x: p.x + p.facing * 20,
+          y: p.y - 32,
+          vx: p.facing * 880,
+          vy: 0,
+          radius: 18,
+          damage: Math.round(base * 2.5),
+          isCrit: true,
+          pierce: 6,
+          hitIds: new Set(),
+          life: 0.72,
+          maxLife: 0.72,
+          color: '#34D399',
+          rotation: p.facing === 1 ? 0 : Math.PI,
+        });
+      } else {
+        rpgAudio.playResonanceBurst();
+        for (let i = 0; i < 9; i++) {
+          this.projectiles.push({
+            id: this.nextEntityId++,
+            fromPlayer: true,
+            kind: 'arrow',
+            x: clamp(p.x + p.facing * (70 + i * 52), 40, this.map.width - 40),
+            y: p.y - 260 - (i % 3) * 55,
+            vx: p.facing * 120,
+            vy: 690,
+            radius: 12,
+            damage: Math.round(base * 1.8),
+            isCrit: true,
+            pierce: 2,
+            hitIds: new Set(),
+            life: 0.85,
+            maxLife: 0.85,
+            color: '#FACC15',
+            rotation: Math.PI / 2 - p.facing * 0.16,
+          });
+        }
+        this.addShake(8, 0.22);
+      }
+    } else {
+      // Thief
+      if (key === 'X') {
+        rpgAudio.playStar();
+        for (let i = 0; i < 2; i++) {
+          this.projectiles.push({
+            id: this.nextEntityId++,
+            fromPlayer: true,
+            kind: 'star',
+            x: p.x + p.facing * (20 + i * 18),
+            y: p.y - 34 + i * 10,
+            vx: p.facing * 760,
+            vy: 0,
+            radius: 13,
+            damage: Math.round(base * 1.5),
+            isCrit: true,
+            pierce: 3,
+            hitIds: new Set(),
+            life: 0.6,
+            maxLife: 0.6,
+            color: '#E879F9',
+            rotation: 0,
+          });
+        }
+      } else if (key === 'C') {
+        rpgAudio.playSlash();
+        const startX = p.x;
+        p.blinkTrail.push({ x: p.x, y: p.y, life: 0.3 });
+        p.x = clamp(p.x + p.facing * 240, 40, this.map.width - 40);
+        p.invulnTimer = Math.max(p.invulnTimer, 0.45);
+        this.slashes.push({ x: (startX + p.x) * 0.5, y: p.y - 30, facing: p.facing, radius: 140, color: '#FB7185', accent: '#FFFFFF', kind: 'cross', life: 0.28, maxLife: 0.28 });
+        this.hitArea((startX + p.x) * 0.5, p.y - 30, 165, 80, Math.round(base * 2.6), true, 260);
+      } else {
+        rpgAudio.playResonanceBurst();
+        for (let i = 0; i < 8; i++) {
+          const ang = (Math.PI * 2 * i) / 8;
+          this.projectiles.push({
+            id: this.nextEntityId++,
+            fromPlayer: true,
+            kind: 'star',
+            x: p.x,
+            y: p.y - 34,
+            vx: Math.cos(ang) * 580,
+            vy: Math.sin(ang) * 420,
+            radius: 14,
+            damage: Math.round(base * 2.4),
+            isCrit: true,
+            pierce: 4,
+            hitIds: new Set(),
+            life: 0.68,
+            maxLife: 0.68,
+            color: '#C084FC',
+            rotation: ang,
+          });
+        }
+        this.addShake(8, 0.2);
+      }
+    }
+    this.emitHud();
+  }
+
+  private hitArea(
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    damage: number,
+    isCrit: boolean,
+    knockback: number,
+    stun = 0,
+  ): void {
+    for (const m of this.monsters) {
+      if (m.hp <= 0) continue;
+      if (Math.abs(m.x - cx) <= rx + m.w * 0.5 && Math.abs(m.y - m.h * 0.5 - cy) <= ry + m.h * 0.5) {
+        this.damageMonster(m, damage, isCrit, Math.sign(m.x - this.player.x || this.player.facing) * knockback, stun);
+      }
+    }
+  }
+
+  private damageMonster(m: MonsterEntity, rawDamage: number, isCrit: boolean, knockbackVx: number, stun = 0): void {
+    if (m.hp <= 0) return;
+    let dmg = Math.round(rawDamage * (isCrit ? this.stats.critDamageMul : 1) * (0.92 + Math.random() * 0.16));
+    if (m.isBoss) {
+      dmg = Math.round(dmg * this.stats.bossDmgMul);
+    }
+    if (m.isBoss && this.bossShield.active) {
+      dmg = Math.max(1, Math.round(dmg * 0.2));
+    }
+    if (m.isBoss && this.bossShield.breakStunTimer > 0) {
+      dmg = Math.round(dmg * 1.55);
+    }
+
+    // Warrior passive: lifesteal on crit!
+    if (isCrit && this.stats.lifestealOnCrit > 0 && this.save.hp < this.stats.maxHp) {
+      this.save.hp = Math.min(this.stats.maxHp, this.save.hp + this.stats.lifestealOnCrit);
+    }
+
+    m.hp -= dmg;
+    m.hitFlash = 0.14;
+    if (!m.isBoss) {
+      m.knockbackTimer = 0.18;
+      m.vx = knockbackVx;
+    }
+    if (stun > 0) m.stunTimer = Math.max(m.stunTimer, stun);
+
+    this.combo += 1;
+    this.comboTimer = 3.2;
+    if (this.combo > this.stageMaxCombo) this.stageMaxCombo = this.combo;
+
+    if (isCrit) {
+      rpgAudio.playCrit();
+      this.hitstopTimer = Math.max(this.hitstopTimer, 0.032);
+      this.addShake(4.5, 0.09);
+    } else {
+      rpgAudio.playHit();
+    }
+
+    this.spawnFloatText(
+      m.x + (Math.random() - 0.5) * 18,
+      m.y - m.h - 10,
+      isCrit ? `${dmg}!` : `${dmg}`,
+      isCrit ? '#FDE047' : '#FFFFFF',
+      isCrit ? '#7C2D12' : '#0F172A',
+      isCrit ? 24 : 18,
+      isCrit,
+    );
+    this.spawnBurst(m.x, m.y - m.h * 0.5, isCrit ? '#FDE047' : '#F8FAFC', isCrit ? 10 : 6, 'spark' as 'star');
+
+    // Boss Multi-Phase & Shield Check (Phase 2 @ 65%, Shield @ 60%, Phase 3 Enrage @ 30%)
+    if (m.isBoss && m.hp > 0) {
+      const ratio = m.hp / m.maxHp;
+      if (ratio <= 0.65 && this.bossShield.phase === 1) {
+        this.bossShield.phase = 2;
+        this.showToast(`⚠ ${m.archetype.name}进入二阶段：激光与落石预警开启！`, 'amber');
+        this.addShake(8, 0.2);
+      }
+      if (ratio <= 0.3 && this.bossShield.phase < 3) {
+        this.bossShield.phase = 3;
+        this.bossShield.enraged = true;
+        this.showToast(`🔥 ${m.archetype.name}狂暴三阶段！跳跃躲避地面冲击波！`, 'amber');
+        this.addShake(11, 0.28);
+      }
+      if (!this.bossShield.active) {
+        if (ratio <= 0.6 && !this.bossShield.triggeredAt60) {
+          this.bossShield.triggeredAt60 = true;
+          this.activateBossShield(m);
+        } else if (ratio <= 0.3 && !this.bossShield.triggeredAt30) {
+          this.bossShield.triggeredAt30 = true;
+          this.activateBossShield(m);
+        }
+      }
+    }
+
+    if (m.hp <= 0) {
+      this.onMonsterDefeated(m, false);
+    }
+  }
+
+  private onMonsterDefeated(m: MonsterEntity, fromResonance: boolean): void {
+    const expMul = (fromResonance ? 3 : 1) * (1 + this.stats.expBonus) * (this.player.feverTimer > 0 ? 1.35 : 1);
+    const coinMul = (fromResonance ? 2 : 1) * (1 + this.stats.coinBonus);
+    const expGain = Math.round(m.expReward * expMul);
+    const coinGain = Math.round(m.coinReward * coinMul);
+
+    this.save.totalKills += 1;
+    this.saveDirty = true;
+    this.grantExp(expGain);
+
+    // Charge Fever gauge
+    if (this.player.feverTimer <= 0) {
+      this.save.fever = Math.min(100, this.save.fever + (fromResonance ? 32 : 12));
+      if (this.save.fever >= 100) {
+        this.activateFever();
+      }
+    }
+
+    // Loot drops
+    const coinCount = m.isBoss ? 10 : fromResonance ? 4 : 2;
+    const perCoin = Math.max(4, Math.round(coinGain / coinCount));
+    for (let i = 0; i < coinCount; i++) {
+      this.drops.push({
+        id: this.nextEntityId++,
+        kind: i === 0 && m.isBoss ? 'chest' : Math.random() < 0.25 ? 'gem' : 'coin',
+        x: m.x + (Math.random() - 0.5) * 24,
+        y: m.y - 24,
+        vx: (Math.random() - 0.5) * 240,
+        vy: -280 - Math.random() * 140,
+        value: perCoin,
+        word: m.isResonanceTarget && this.activeChallenge && this.activeChallenge.word.id === m.wordId ? this.activeChallenge.word : undefined,
+        life: 14,
+        grounded: false,
+        bobPhase: Math.random() * Math.PI * 2,
+      });
+    }
+    if (Math.random() < 0.26 || fromResonance) {
+      this.drops.push({
+        id: this.nextEntityId++,
+        kind: Math.random() < 0.55 ? 'hpOrb' : 'mpOrb',
+        x: m.x,
+        y: m.y - 20,
+        vx: (Math.random() - 0.5) * 160,
+        vy: -310,
+        value: 28,
+        life: 12,
+        grounded: false,
+        bobPhase: 0,
+      });
+    }
+
+    this.spawnBurst(m.x, m.y - m.h * 0.5, fromResonance ? '#FDE047' : m.archetype.capColor, m.isBoss ? 42 : 16, 'star');
+    if (fromResonance) {
+      this.spawnFloatText(m.x, m.y - m.h - 32, '词汇共鸣×3经验!', '#FDE047', '#78350F', 20, true);
+    }
+
+    if (m.isBoss) {
+      this.kills = this.map.killGoal;
+      this.resetBossShield();
+      this.completeStage();
+    } else if (this.map.isBonusRoom) {
+      this.kills += 1;
+      if (m.isChest) {
+        // Extra coin shower from treasure chest monsters!
+        for (let c = 0; c < 6; c++) {
+          this.drops.push({
+            id: this.nextEntityId++,
+            kind: c === 0 ? 'chest' : 'gem',
+            x: m.x + (Math.random() - 0.5) * 32,
+            y: m.y - 26,
+            vx: (Math.random() - 0.5) * 280,
+            vy: -320 - Math.random() * 140,
+            value: Math.round(18 + this.map.stageNumber * 4),
+            life: 16,
+            grounded: false,
+            bobPhase: Math.random() * Math.PI * 2,
+          });
+        }
+        this.spawnFloatText(m.x, m.y - m.h - 24, '宝箱大爆发!', '#FDE047', '#451A03', 22, true);
+      }
+      if (m.isResonanceTarget) {
+        this.activeChallenge = null;
+        this.challengeCooldown = 0.65;
+      }
+    } else {
+      this.kills += 1;
+      if (m.isResonanceTarget) {
+        this.activeChallenge = null;
+        this.challengeCooldown = 0.85;
+      }
+      if (!this.map.isBossStage && this.kills >= this.map.killGoal) {
+        this.completeStage();
+      }
+    }
+  }
+
+  private activateFever(): void {
+    this.player.feverTimer = FEVER_DURATION;
+    this.save.fever = 100;
+    rpgAudio.playResonanceBurst();
+    this.addShake(9, 0.25);
+    this.spawnBurst(this.player.x, this.player.y - 34, '#FDE047', 34, 'star');
+    this.showToast('无双模式激活！10 秒内攻速暴击大幅飙升', 'gold');
+  }
+
+  private triggerResonanceBurst(word: VocabItem): void {
+    rpgAudio.playResonanceBurst();
+    this.addShake(11, 0.26);
+    this.slashes.push({
+      x: this.player.x,
+      y: this.player.y - 30,
+      facing: this.player.facing,
+      radius: 340,
+      color: '#FACC15',
+      accent: '#FFFFFF',
+      kind: 'burst',
+      life: 0.48,
+      maxLife: 0.48,
+    });
+    this.spawnFloatText(this.player.x, this.player.y - 92, `${word.word} · 共鸣爆击!`, '#FDE047', '#78350F', 24, true);
+
+    // Hit all monsters on screen with massive AoE resonance damage
+    const targets = [...this.monsters].filter((m) => m.hp > 0);
+    for (const m of targets) {
+      if (Math.abs(m.x - this.player.x) < 560) {
+        if (m.isResonanceTarget && !m.isBoss) {
+          m.hp = 0;
+          this.onMonsterDefeated(m, true);
+        } else {
+          this.damageMonster(m, Math.round(this.stats.atk * 3.4 * this.stats.resonanceBonusMul), true, Math.sign(m.x - this.player.x || 1) * 320, 0.8);
+        }
+      }
+    }
+
+    // Charge Fever & heal a little
+    if (this.player.feverTimer <= 0) {
+      this.save.fever = Math.min(100, this.save.fever + 34);
+      if (this.save.fever >= 100) this.activateFever();
+    }
+    this.save.mp = Math.min(this.stats.maxMp, this.save.mp + 20);
+    this.save.hp = Math.min(this.stats.maxHp, this.save.hp + 16);
+    this.activeChallenge = null;
+    this.challengeCooldown = 1.1;
+  }
+
+  private activateBossShield(boss: MonsterEntity): void {
+    const ch = this.createWordChallenge(true);
+    if (!ch) return;
+    this.bossShield.active = true;
+    this.bossShield.wordChallenge = ch;
+    this.bossShield.attackTimer = 2.8;
+    this.activeChallenge = null;
+    this.bossShield.orbs = ch.choices.map((choice, idx) => {
+      const offsetX = (idx - 1) * 185;
+      const baseX = clamp(boss.x + offsetX, 220, this.map.width - 220);
+      const baseY = boss.y - 165 - (idx === 1 ? 45 : 0);
+      return {
+        id: this.nextEntityId++,
+        label: choice.meaning,
+        choiceIndex: idx,
+        x: baseX,
+        y: baseY,
+        baseX,
+        baseY,
+        radius: 38,
+        phase: idx * 2.1,
+        hitFlash: 0,
+      };
+    });
+    if (this.save.audio.autoSpeak) rpgAudio.speakWord(ch.word.word);
+    rpgAudio.playShieldBreak();
+    this.showToast(`首领开启六级符文盾！按 1/2/3 或击破正确符文球`, 'gold', ch.word.word);
+  }
+
+  private breakBossShield(word: VocabItem): void {
+    const boss = this.monsters.find((m) => m.isBoss && m.hp > 0);
+    this.bossShield.active = false;
+    this.bossShield.wordChallenge = null;
+    this.bossShield.orbs = [];
+    this.bossShield.telegraphs = [];
+    this.bossShield.breakStunTimer = 4.8;
+    // Clear enemy projectiles on satisfying shield break!
+    this.projectiles = this.projectiles.filter((proj) => proj.fromPlayer);
+    rpgAudio.playShieldBreak();
+    this.addShake(15, 0.38);
+    if (boss) {
+      this.spawnBurst(boss.x, boss.y - boss.h * 0.5, '#FDE047', 48, 'star');
+      this.spawnFloatText(boss.x, boss.y - boss.h - 46, '破盾! 4.8s 易伤大硬直!', '#FDE047', '#451A03', 28, true);
+      // Shower bonus coins on shield break
+      for (let i = 0; i < 6; i++) {
+        this.drops.push({
+          id: this.nextEntityId++,
+          kind: i % 2 === 0 ? 'gem' : 'coin',
+          x: boss.x + (Math.random() - 0.5) * 40,
+          y: boss.y - 40,
+          vx: (Math.random() - 0.5) * 260,
+          vy: -320 - Math.random() * 110,
+          value: Math.round(14 + this.map.stageNumber * 3),
+          life: 14,
+          grounded: false,
+          bobPhase: Math.random() * Math.PI * 2,
+        });
+      }
+      this.damageMonster(boss, Math.round(boss.maxHp * 0.14), true, 0, 4.8);
+    }
+    this.showToast(`${word.word} · 破盾成功！趁现在狂暴输出！`, 'gold');
+  }
+
+  private checkOrbSlashHit(cx: number, cy: number, radius: number): void {
+    if (!this.bossShield.active) return;
+    for (const orb of this.bossShield.orbs) {
+      if (Math.hypot(orb.x - cx, orb.y - cy) <= radius + orb.radius) {
+        orb.hitFlash = 0.25;
+        this.answerChallenge(orb.choiceIndex);
+        return;
+      }
+    }
+  }
+
+  private updateBossShield(dt: number): void {
+    if (this.bossShield.breakStunTimer > 0) {
+      this.bossShield.breakStunTimer = Math.max(0, this.bossShield.breakStunTimer - dt);
+    }
+
+    // Update telegraphed Boss hazard warnings
+    this.bossShield.telegraphs = this.bossShield.telegraphs.filter((tg) => {
+      tg.elapsed += dt;
+      if (!tg.resolved && tg.elapsed >= tg.warnTime) {
+        tg.resolved = true;
+        if (tg.kind === 'meteor') {
+          this.spawnBurst(tg.x, tg.y - 16, tg.color, 20, 'star');
+          this.slashes.push({ x: tg.x, y: tg.y - 20, facing: 1, radius: tg.w * 0.55, color: tg.color, accent: '#FEF08A', kind: 'pillar', life: 0.34, maxLife: 0.34 });
+          this.addShake(6, 0.14);
+          if (this.player.invulnTimer <= 0 && Math.abs(this.player.x - tg.x) < tg.w * 0.52 && Math.abs(this.player.y - tg.y) < 76) {
+            this.hurtPlayer(tg.damage, Math.sign(this.player.x - tg.x || 1));
+          }
+        } else if (tg.kind === 'beam') {
+          this.slashes.push({ x: tg.x + tg.dir * tg.w * 0.5, y: tg.y, facing: tg.dir, radius: tg.w * 0.5, color: '#F43F5E', accent: '#FFFFFF', kind: 'thrust', life: 0.3, maxLife: 0.3 });
+          this.addShake(8, 0.18);
+          const minX = tg.dir === 1 ? tg.x : tg.x - tg.w;
+          const maxX = tg.dir === 1 ? tg.x + tg.w : tg.x;
+          if (
+            this.player.invulnTimer <= 0 &&
+            this.player.x >= minX &&
+            this.player.x <= maxX &&
+            Math.abs(this.player.y - 30 - tg.y) < tg.h * 0.6
+          ) {
+            this.hurtPlayer(tg.damage, tg.dir);
+          }
+        } else if (tg.kind === 'wave') {
+          // Spawn jumpable ground shockwave projectile traveling left & right!
+          for (const dir of [-1, 1] as const) {
+            this.projectiles.push({
+              id: this.nextEntityId++,
+              fromPlayer: false,
+              kind: 'bossWave',
+              x: tg.x + dir * 24,
+              y: this.map.groundY - 22,
+              vx: dir * (this.bossShield.enraged ? 430 : 350),
+              vy: 0,
+              radius: 24,
+              damage: tg.damage,
+              isCrit: false,
+              pierce: 99,
+              hitIds: new Set(),
+              life: 2.8,
+              maxLife: 2.8,
+              color: '#FB923C',
+              rotation: 0,
+            });
+          }
+          this.addShake(9, 0.2);
+        }
+      }
+      return tg.elapsed < tg.warnTime + 0.35;
+    });
+
+    if (!this.bossShield.active) return;
+    for (const orb of this.bossShield.orbs) {
+      orb.phase += dt * 2.6;
+      orb.y = orb.baseY + Math.sin(orb.phase) * 14;
+      if (orb.hitFlash > 0) orb.hitFlash = Math.max(0, orb.hitFlash - dt);
+    }
+  }
+
+  private updateMonsters(dt: number): void {
+    const p = this.player;
+    this.monsters = this.monsters.filter((m) => m.hp > 0);
+    for (const m of this.monsters) {
+      m.hopPhase += dt * 5;
+      if (m.hitFlash > 0) m.hitFlash = Math.max(0, m.hitFlash - dt);
+      if (m.stunTimer > 0) {
+        m.stunTimer = Math.max(0, m.stunTimer - dt);
+        continue;
+      }
+
+      if (m.knockbackTimer > 0) {
+        m.knockbackTimer -= dt;
+        m.x = clamp(m.x + m.vx * dt, m.patrolMinX, m.patrolMaxX);
+        continue;
+      }
+
+      // Multi-Phase Boss AI
+      if (m.isBoss) {
+        const distX = p.x - m.x;
+        m.facing = distX >= 0 ? 1 : -1;
+        const speedMul = this.bossShield.enraged ? 1.38 : this.bossShield.phase === 2 ? 1.15 : 1;
+        if (Math.abs(distX) > 130) {
+          m.vx = m.facing * m.archetype.speed * speedMul;
+          m.x = clamp(m.x + m.vx * dt, 140, this.map.width - 140);
+        }
+
+        // Regular orbs / spread volley
+        this.bossShield.attackTimer -= dt;
+        if (this.bossShield.attackTimer <= 0) {
+          this.bossShield.attackTimer = this.bossShield.enraged ? 1.85 : this.bossShield.active ? 2.4 : 2.9;
+          const baseAng = Math.atan2(p.y - 30 - (m.y - m.h * 0.5), p.x - m.x);
+          const spreads = this.bossShield.phase >= 3 ? [-0.26, 0, 0.26] : this.bossShield.phase === 2 ? [-0.15, 0.15] : [0];
+          for (const off of spreads) {
+            const ang = baseAng + off;
+            this.projectiles.push({
+              id: this.nextEntityId++,
+              fromPlayer: false,
+              kind: 'bossOrb',
+              x: m.x,
+              y: m.y - m.h * 0.55,
+              vx: Math.cos(ang) * (this.bossShield.enraged ? 360 : 310),
+              vy: Math.sin(ang) * (this.bossShield.enraged ? 360 : 310),
+              radius: 15,
+              damage: m.atk,
+              isCrit: false,
+              pierce: 1,
+              hitIds: new Set(),
+              life: 2.8,
+              maxLife: 2.8,
+              color: this.bossShield.enraged ? '#FB7185' : '#F43F5E',
+              rotation: 0,
+            });
+          }
+        }
+
+        // Special telegraphed patterns (Meteor, Beam, Shockwave, Minion Summon)
+        this.bossShield.patternTimer -= dt;
+        if (!this.bossShield.active && this.bossShield.patternTimer <= 0) {
+          this.bossShield.patternTimer = this.bossShield.enraged ? 2.9 : this.bossShield.phase === 2 ? 3.8 : 4.6;
+          const roll = Math.random();
+          if (this.bossShield.phase >= 3 && roll < 0.36) {
+            // Ground Shockwave (jump to dodge!)
+            this.bossShield.telegraphs.push({
+              id: this.nextEntityId++,
+              kind: 'wave',
+              x: m.x,
+              y: this.map.groundY,
+              w: 110,
+              h: 36,
+              dir: m.facing,
+              warnTime: 0.95,
+              elapsed: 0,
+              damage: Math.round(m.atk * 1.15),
+              resolved: false,
+              color: '#FB923C',
+            });
+            this.spawnFloatText(m.x, m.y - m.h - 30, '震地波! 快跳跃!', '#FDBA74', '#451A03', 18, false);
+          } else if (this.bossShield.phase >= 2 && roll < 0.68) {
+            // Horizontal warning beam laser
+            this.bossShield.telegraphs.push({
+              id: this.nextEntityId++,
+              kind: 'beam',
+              x: m.x,
+              y: clamp(p.y - 34, this.map.groundY - 220, this.map.groundY - 34),
+              w: 620,
+              h: 46,
+              dir: m.facing,
+              warnTime: 1.05,
+              elapsed: 0,
+              damage: Math.round(m.atk * 1.25),
+              resolved: false,
+              color: '#F43F5E',
+            });
+          } else if (this.bossShield.phase >= 2 && this.monsters.length < 4 && this.bossShield.summonCount < 3) {
+            // Summon escort minions
+            this.bossShield.summonCount += 1;
+            this.spawnRegularMonster(1);
+            this.spawnRegularMonster(3);
+            this.spawnFloatText(m.x, m.y - m.h - 30, '召唤护卫!', '#C4B5FD', '#2E1065', 18, false);
+          } else {
+            // Meteor red-circle warnings at player position + offset
+            const count = this.bossShield.enraged ? 3 : this.bossShield.phase === 2 ? 2 : 1;
+            for (let i = 0; i < count; i++) {
+              const mx = clamp(p.x + (i === 0 ? 0 : (i % 2 === 1 ? -150 : 150)), 140, this.map.width - 140);
+              this.bossShield.telegraphs.push({
+                id: this.nextEntityId++,
+                kind: 'meteor',
+                x: mx,
+                y: this.map.groundY,
+                w: 96,
+                h: 96,
+                dir: 1,
+                warnTime: 1.0 + i * 0.14,
+                elapsed: 0,
+                damage: Math.round(m.atk * 1.15),
+                resolved: false,
+                color: '#F97316',
+              });
+            }
+          }
+        }
+      } else {
+        // Patrol logic
+        m.x += m.vx * dt;
+        if (m.x <= m.patrolMinX) {
+          m.x = m.patrolMinX;
+          m.vx = Math.abs(m.archetype.speed * 0.72);
+        } else if (m.x >= m.patrolMaxX) {
+          m.x = m.patrolMaxX;
+          m.vx = -Math.abs(m.archetype.speed * 0.72);
+        }
+        m.facing = m.vx >= 0 ? 1 : -1;
+        if (m.archetype.flying) {
+          m.y = m.baseY + Math.sin(m.hopPhase * 0.7) * 14;
+        }
+      }
+
+      // Contact damage to player (chest monsters are friendly piñatas!)
+      if (
+        !m.isChest &&
+        p.invulnTimer <= 0 &&
+        Math.abs(p.x - m.x) < (p.w + m.w) * 0.38 &&
+        Math.abs(p.y - p.h * 0.5 - (m.y - m.h * 0.5)) < (p.h + m.h) * 0.4
+      ) {
+        this.hurtPlayer(m.atk, Math.sign(p.x - m.x || 1));
+      }
+    }
+  }
+
+  private hurtPlayer(rawDmg: number, dir: number): void {
+    const p = this.player;
+    if (p.invulnTimer > 0) return;
+    const shieldMul = p.shieldBuffTimer > 0 ? 0.55 : 1;
+    const dmg = Math.max(4, Math.round((rawDmg - this.stats.def * 0.45) * shieldMul));
+    this.save.hp = Math.max(0, this.save.hp - dmg);
+    p.invulnTimer = 1.05;
+    p.hurtTimer = 0.25;
+    p.vx = dir * 240;
+    p.vy = -260;
+    p.grounded = false;
+    this.saveDirty = true;
+
+    rpgAudio.playHurt();
+    this.addShake(6, 0.14);
+    this.spawnFloatText(p.x, p.y - 72, `-${dmg}`, '#FB7185', '#4C0519', 20, false);
+
+    if (this.save.hp <= 0) {
+      if (this.map.isBonusRoom) {
+        this.save.hp = Math.max(20, Math.round(this.stats.maxHp * 0.4));
+        this.exitBonusRoom(false);
+        return;
+      }
+      this.summary = {
+        victory: false,
+        stageId: this.map.id,
+        stageName: this.map.name,
+        continentId: this.map.continentId,
+        expGained: this.stageExpGained,
+        coinsGained: this.stageCoinsGained,
+        kills: this.kills,
+        maxCombo: this.stageMaxCombo,
+        resonanceHits: this.stageResonanceHits,
+        wordsMasteredInStage: this.wordsMasteredObjs,
+        nextStageId: null,
+        leveledUp: this.stageLeveledUp,
+        canAdvanceJob: canAdvanceJob(this.save.level, this.save.jobTier),
+        isFirstClear: false,
+      };
+      this.screen = 'GAME_OVER';
+      this.persistNow();
+      this.emitHud();
+    }
+  }
+
+  private updatePet(dt: number): void {
+    const targetX = this.player.x - this.player.facing * 52;
+    const targetY = this.player.y - 34 + Math.sin(this.elapsed * 4.5) * 6;
+    this.petVisual.x += (targetX - this.petVisual.x) * Math.min(1, dt * 6.5);
+    this.petVisual.y += (targetY - this.petVisual.y) * Math.min(1, dt * 6.5);
+    this.petVisual.facing = this.player.x >= this.petVisual.x ? 1 : -1;
+    this.petVisual.hopPhase += dt * 7;
+
+    // Companion pet assists in combat!
+    if (this.screen === 'PLAYING' && !this.map.isTown && this.monsters.length > 0) {
+      this.petAttackTimer -= dt;
+      if (this.petAttackTimer <= 0) {
+        this.petAttackTimer = 2.6;
+        const nearest = this.monsters
+          .filter((m) => m.hp > 0 && Math.abs(m.x - this.petVisual.x) < 380)
+          .sort((a, b) => Math.abs(a.x - this.petVisual.x) - Math.abs(b.x - this.petVisual.x))[0];
+        if (nearest) {
+          const ang = Math.atan2(nearest.y - nearest.h * 0.5 - this.petVisual.y, nearest.x - this.petVisual.x);
+          this.projectiles.push({
+            id: this.nextEntityId++,
+            fromPlayer: true,
+            kind: 'petSpark',
+            x: this.petVisual.x,
+            y: this.petVisual.y,
+            vx: Math.cos(ang) * 520,
+            vy: Math.sin(ang) * 520,
+            radius: 8,
+            damage: Math.max(8, Math.round(this.stats.atk * 0.55)),
+            isCrit: false,
+            pierce: 1,
+            hitIds: new Set(),
+            life: 0.9,
+            maxLife: 0.9,
+            color: this.petVisual.accentColor,
+            rotation: 0,
+          });
+        }
+      }
+    }
+  }
+
+  private updateProjectiles(dt: number): void {
+    this.projectiles = this.projectiles.filter((proj) => {
+      proj.life -= dt;
+      if (proj.life <= 0) return false;
+      proj.x += proj.vx * dt;
+      proj.y += proj.vy * dt;
+      if (proj.kind === 'star') proj.rotation += dt * 16;
+
+      if (proj.fromPlayer) {
+        // Check boss RuneOrbs
+        if (this.bossShield.active) {
+          for (const orb of this.bossShield.orbs) {
+            if (Math.hypot(orb.x - proj.x, orb.y - proj.y) <= orb.radius + proj.radius) {
+              orb.hitFlash = 0.25;
+              this.answerChallenge(orb.choiceIndex);
+              return false;
+            }
+          }
+        }
+        // Check monsters
+        for (const m of this.monsters) {
+          if (m.hp <= 0 || proj.hitIds.has(m.id)) continue;
+          if (Math.abs(proj.x - m.x) < m.w * 0.5 + proj.radius && Math.abs(proj.y - (m.y - m.h * 0.5)) < m.h * 0.5 + proj.radius) {
+            proj.hitIds.add(m.id);
+            this.damageMonster(m, proj.damage, proj.isCrit, Math.sign(proj.vx || this.player.facing) * 160);
+            proj.pierce -= 1;
+            if (proj.pierce <= 0) return false;
+          }
+        }
+      } else {
+        // Enemy projectile vs player (bossWave is jumpable with generous foot clearance!)
+        const hitY = proj.kind === 'bossWave' ? 14 : 28 + proj.radius;
+        const playerCheckY = proj.kind === 'bossWave' ? this.player.y - 10 : this.player.y - 30;
+        if (
+          this.player.invulnTimer <= 0 &&
+          Math.abs(proj.x - this.player.x) < 22 + proj.radius &&
+          Math.abs(proj.y - playerCheckY) < hitY
+        ) {
+          this.hurtPlayer(proj.damage, Math.sign(proj.vx || 1));
+          return proj.kind === 'bossWave';
+        }
+      }
+      return true;
+    });
+  }
+
+  private updateSlashes(dt: number): void {
+    this.slashes = this.slashes.filter((s) => {
+      s.life -= dt;
+      return s.life > 0;
+    });
+  }
+
+  private updateDrops(dt: number): void {
+    const p = this.player;
+    this.drops = this.drops.filter((d) => {
+      d.life -= dt;
+      if (d.life <= 0) return false;
+      d.bobPhase += dt * 4;
+      if (!d.grounded) {
+        d.vy += GRAVITY * 0.72 * dt;
+        d.x = clamp(d.x + d.vx * dt, 30, this.map.width - 30);
+        d.y += d.vy * dt;
+        if (d.y >= this.map.groundY - 4) {
+          d.y = this.map.groundY - 4;
+          d.grounded = true;
+          d.vx = 0;
+          d.vy = 0;
+        }
+      }
+      // Magnet pickup!
+      const dx = p.x - d.x;
+      const dy = p.y - 26 - d.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 130) {
+        d.x += (dx / Math.max(1, dist)) * 420 * dt;
+        d.y += (dy / Math.max(1, dist)) * 420 * dt;
+      }
+      if (dist < 38) {
+        if (d.kind === 'coin' || d.kind === 'gem' || d.kind === 'chest') {
+          this.save.coins += d.value;
+          this.stageCoinsGained += d.value;
+          rpgAudio.playCoin();
+          this.spawnFloatText(d.x, d.y - 16, `+${d.value}`, '#FDE047', '#451A03', 15, false);
+        } else if (d.kind === 'hpOrb') {
+          const heal = Math.round(this.stats.maxHp * 0.14);
+          this.save.hp = Math.min(this.stats.maxHp, this.save.hp + heal);
+          rpgAudio.playPotion();
+          this.spawnFloatText(d.x, d.y - 16, `+${heal} HP`, '#4ADE80', '#064E3B', 14, false);
+        } else if (d.kind === 'mpOrb') {
+          const heal = Math.round(this.stats.maxMp * 0.18);
+          this.save.mp = Math.min(this.stats.maxMp, this.save.mp + heal);
+          rpgAudio.playPotion();
+          this.spawnFloatText(d.x, d.y - 16, `+${heal} MP`, '#60A5FA', '#1E3A8A', 14, false);
+        }
+        this.saveDirty = true;
+        return false;
+      }
+      return true;
+    });
+  }
+
+  private grantExp(amount: number): void {
+    this.save.exp += amount;
+    this.stageExpGained += amount;
+    let needed = getExpToNextLevel(this.save.level);
+    while (this.save.exp >= needed) {
+      this.save.exp -= needed;
+      this.save.level += 1;
+      this.stageLeveledUp = true;
+      this.stats = computePlayerStats(this.save);
+      this.save.hp = this.stats.maxHp;
+      this.save.mp = this.stats.maxMp;
+      rpgAudio.playLevelUp();
+      this.spawnBurst(this.player.x, this.player.y - 34, '#FDE047', 30, 'star');
+      this.spawnFloatText(this.player.x, this.player.y - 86, `LEVEL UP! Lv.${this.save.level}`, '#FDE047', '#78350F', 26, true);
+      const req = getJobAdvanceRequirement(this.save.jobTier);
+      if (req && this.save.level === req) {
+        this.showToast(`达到 ${req} 级！可回星语村找「苍兰」完成转职觉醒`, 'gold');
+      }
+      needed = getExpToNextLevel(this.save.level);
+    }
+  }
+
+  private completeStage(): void {
+    const isFirstClear = !this.save.clearedStageIds.includes(this.map.id);
+    if (isFirstClear) {
+      this.save.clearedStageIds.push(this.map.id);
+      this.grantExp(this.map.isBossStage ? 180 : 90);
+      this.save.coins += this.map.isBossStage ? 140 : 65;
+      this.stageCoinsGained += this.map.isBossStage ? 140 : 65;
+    }
+    const prevCombo = this.save.stageBestCombo[this.map.id] ?? 0;
+    if (this.stageMaxCombo > prevCombo) {
+      this.save.stageBestCombo[this.map.id] = this.stageMaxCombo;
+    }
+
+    this.summary = {
+      victory: true,
+      stageId: this.map.id,
+      stageName: this.map.name,
+      continentId: this.map.continentId,
+      expGained: this.stageExpGained,
+      coinsGained: this.stageCoinsGained,
+      kills: this.kills,
+      maxCombo: this.stageMaxCombo,
+      resonanceHits: this.stageResonanceHits,
+      wordsMasteredInStage: this.wordsMasteredObjs,
+      nextStageId: getNextStageId(this.map.id),
+      leveledUp: this.stageLeveledUp,
+      canAdvanceJob: canAdvanceJob(this.save.level, this.save.jobTier),
+      isFirstClear,
+    };
+    this.screen = 'STAGE_CLEAR';
+    rpgAudio.playVictory();
+    this.persistNow();
+    this.emitHud();
+  }
+
+  private spawnFloatText(
+    x: number,
+    y: number,
+    text: string,
+    color: string,
+    stroke: string,
+    size: number,
+    isCrit: boolean,
+  ): void {
+    this.floatingTexts.push({
+      id: this.nextEntityId++,
+      x,
+      y,
+      vy: isCrit ? -86 : -62,
+      text,
+      color,
+      stroke,
+      size,
+      life: isCrit ? 1.05 : 0.78,
+      maxLife: isCrit ? 1.05 : 0.78,
+      isCrit,
+    });
+  }
+
+  private spawnBurst(x: number, y: number, color: string, count: number, shape: Particle['shape'] = 'circle'): void {
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 80 + Math.random() * 240;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 60,
+        size: 3 + Math.random() * 5,
+        color,
+        alpha: 1,
+        life: 0.35 + Math.random() * 0.38,
+        maxLife: 0.73,
+        gravity: 420,
+        shape,
+      });
+    }
+  }
+
+  private updateParticles(dt: number): void {
+    this.particles = this.particles.filter((pt) => {
+      pt.life -= dt;
+      if (pt.life <= 0) return false;
+      pt.vy += pt.gravity * dt;
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.alpha = Math.max(0, pt.life / pt.maxLife);
+      return true;
+    });
+  }
+
+  private updateFloatingTexts(dt: number): void {
+    this.floatingTexts = this.floatingTexts.filter((ft) => {
+      ft.life -= dt;
+      if (ft.life <= 0) return false;
+      ft.y += ft.vy * dt;
+      ft.vy *= 0.94;
+      return true;
+    });
+  }
+
+  private updateAmbient(dt: number): void {
+    for (const a of this.ambient) {
+      a.phase += dt * 1.8;
+      a.x += (a.vx + Math.sin(a.phase) * 18) * dt;
+      a.y += a.vy * dt;
+      if (a.x < -20) a.x = this.map.width + 20;
+      if (a.y > this.map.groundY + 30) {
+        a.y = -20;
+        a.x = Math.random() * this.map.width;
+      }
+    }
+  }
+
+  private updateCamera(dt: number): void {
+    const lookAhead = this.player.facing * 90;
+    const targetX = clamp(this.player.x + lookAhead - this.viewW * 0.5, 0, Math.max(0, this.map.width - this.viewW));
+    const targetY = clamp(this.player.y - this.viewH * 0.62, 0, Math.max(0, this.map.height - this.viewH));
+    this.camX += (targetX - this.camX) * Math.min(1, dt * 6.5);
+    this.camY += (targetY - this.camY) * Math.min(1, dt * 6.5);
+  }
+
+  private centerCameraImmediate(): void {
+    this.camX = clamp(this.player.x - this.viewW * 0.5, 0, Math.max(0, this.map.width - this.viewW));
+    this.camY = clamp(this.player.y - this.viewH * 0.62, 0, Math.max(0, this.map.height - this.viewH));
+  }
+
+  private updateNearbyInteractables(): void {
+    this.nearbyNpc =
+      this.map.npcs.find((n) => Math.abs(n.x - this.player.x) < 76 && Math.abs(n.y - this.player.y) < 58) ?? null;
+    this.nearbyPortal =
+      this.map.portals.find((pt) => Math.abs(pt.x - this.player.x) < 72 && Math.abs(pt.y - this.player.y) < 64) ?? null;
+  }
+
+  private addShake(power: number, duration: number): void {
+    this.shakePower = Math.max(this.shakePower, power);
+    this.shakeTime = Math.max(this.shakeTime, duration);
+  }
+
+  private showToast(text: string, tone: 'gold' | 'green' | 'amber' | 'sky', word?: string): void {
+    this.toast = { id: this.toastSeq++, word, text, tone, timer: 2.8 };
+  }
+
+  private render(): void {
+    const shakeX = this.shakeTime > 0 ? (Math.random() - 0.5) * this.shakePower * 2 : 0;
+    const shakeY = this.shakeTime > 0 ? (Math.random() - 0.5) * this.shakePower * 2 : 0;
+    const targetMon = this.monsters.find((m) => m.isResonanceTarget && m.hp > 0);
+
+    renderGameWorld({
+      ctx: this.ctx,
+      viewW: this.viewW,
+      viewH: this.viewH,
+      camX: this.camX,
+      camY: this.camY,
+      shakeX,
+      shakeY,
+      time: this.elapsed,
+      biome: BIOMES[this.map.biomeId],
+      map: this.map,
+      player: this.player,
+      job: JOBS[this.save.job],
+      jobTier: this.save.jobTier,
+      pet: this.petVisual,
+      monsters: this.monsters,
+      bossShield: this.bossShield,
+      projectiles: this.projectiles,
+      slashes: this.slashes,
+      drops: this.drops,
+      floatingTexts: this.floatingTexts,
+      particles: this.particles,
+      ambient: this.ambient,
+      nearbyNpc: this.nearbyNpc,
+      nearbyPortal: this.nearbyPortal,
+      targetMonsterId: targetMon?.id ?? null,
+    });
+  }
+
+  private emitHud(): void {
+    const boss = this.monsters.find((m) => m.isBoss && m.hp > 0);
+    const job = JOBS[this.save.job];
+    const miniEntities: HudSnapshot['miniEntities'] = [
+      ...this.map.npcs.map((n) => ({ x: n.x, y: n.y, kind: 'npc' as const })),
+      ...this.map.portals.map((pt) => ({
+        x: pt.x,
+        y: pt.y,
+        kind: pt.target === 'bonus-room' ? ('bonus' as const) : ('portal' as const),
+      })),
+      ...this.monsters.map((m) => ({
+        x: m.x,
+        y: m.y,
+        kind: m.isBoss ? ('boss' as const) : m.isResonanceTarget ? ('target' as const) : ('monster' as const),
+      })),
+    ];
+
+    this.onHudUpdate({
+      screen: this.screen,
+      mapId: this.map.id,
+      mapName: this.map.name,
+      biomeId: this.map.biomeId,
+      continentId: this.map.continentId,
+      isTown: this.map.isTown,
+      isBossStage: this.map.isBossStage,
+      isBonusRoom: Boolean(this.map.isBonusRoom),
+      bonusTimeLeft: this.bonusTimeLeft,
+      bonusPortalHint: this.bonusPortalSpawned && !this.bonusRoomEntered && !this.map.isBonusRoom,
+      stageProgress: {
+        kills: this.kills,
+        goal: this.map.killGoal,
+        wordsCleared: this.wordsClearedInStage.size,
+        wordsTotal: this.stageWords.length,
+      },
+      player: {
+        x: this.player.x,
+        y: this.player.y,
+        mapW: this.map.width,
+        mapH: this.map.height,
+        job: this.save.job,
+        jobTier: this.save.jobTier,
+        jobTitle: job.tiers[this.save.jobTier].title,
+        level: this.save.level,
+        hp: Math.round(this.save.hp),
+        maxHp: this.stats.maxHp,
+        mp: Math.round(this.save.mp),
+        maxMp: this.stats.maxMp,
+        exp: this.save.exp,
+        expNext: getExpToNextLevel(this.save.level),
+        coins: this.save.coins,
+        fever: this.save.fever,
+        feverActive: this.player.feverTimer > 0,
+        feverTimeLeft: this.player.feverTimer,
+        shieldActive: this.player.shieldBuffTimer > 0,
+        combo: this.combo,
+        canAdvanceJob: canAdvanceJob(this.save.level, this.save.jobTier),
+        skillPoints: getAvailableSkillPoints(this.save),
+        dashCooldown: this.player.dashCooldown,
+        dashMaxCooldown: job.mobility.cooldown * this.stats.dashCdMul,
+        skillCooldowns: { ...this.player.skillCooldowns },
+      },
+      boss: boss
+        ? {
+            name: boss.archetype.name,
+            title: (boss.archetype as { bossTitle?: string }).bossTitle ?? '守护领主',
+            hp: Math.max(0, Math.round(boss.hp)),
+            maxHp: boss.maxHp,
+            phase: this.bossShield.phase,
+            enraged: this.bossShield.enraged,
+            shieldActive: this.bossShield.active,
+            stunned: this.bossShield.breakStunTimer > 0,
+          }
+        : null,
+      challenge: this.bossShield.active ? this.bossShield.wordChallenge : this.activeChallenge,
+      nearbyNpc: this.nearbyNpc,
+      nearbyPortal: this.nearbyPortal,
+      toast: this.toast
+        ? { id: this.toast.id, word: this.toast.word, text: this.toast.text, tone: this.toast.tone }
+        : null,
+      potions: { ...this.save.potions },
+      audio: { ...this.save.audio },
+      miniEntities,
+      summary: this.summary,
+      saveVersion: this.saveVersion,
+    });
+  }
+}

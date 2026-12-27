@@ -1,0 +1,6 @@
+{
+  "name": "奇幻大陆 · 初中英语冒险",
+  "description": "面向 2024 新版人教版初中英语（七至九年级）的奇幻萌宠闯关背单词与句型冒险游戏，支持世界大地图探索、五层护盾要塞挑战、错题本复习与 GitHub 教材同步。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
