@@ -8,6 +8,7 @@ import {
 import type {
   BiomeId,
   BiomeTheme,
+  BouncePad,
   ComputedStats,
   EquipmentItem,
   GameSave,
@@ -23,7 +24,15 @@ import type {
   PotionDef,
   PotionId,
   PropDecor,
+  WindZone,
 } from './types';
+import {
+  computeAchievementStats,
+  computeActiveSetBonus,
+  computeCodexStats,
+  getStarCritBonus,
+  getStarStatMultiplier,
+} from './systems';
 
 export const JOB_ORDER: JobId[] = ['warrior', 'mage', 'archer', 'thief'];
 
@@ -768,6 +777,58 @@ export const BIOMES: Record<BiomeId, BiomeTheme> = {
     ],
     boss: { id: 'b-boss', name: '星穹宝箱王', bossTitle: '秘境宝藏守护灵', shape: 'golem', bodyColor: '#B45309', capColor: '#FEF08A', eyeColor: '#F59E0B', size: 1.65, hpMul: 3.5, atkMul: 0.4, speed: 50, jumpChance: 0.01 },
   },
+  jump: {
+    id: 'jump',
+    name: '云端跳跳乐',
+    skyTop: '#0F4C5C',
+    skyMid: '#2EC4B6',
+    skyBottom: '#E0FBF9',
+    sunColor: '#FEF9C3',
+    farHillColor: '#48A9A6',
+    midHillColor: '#2A9D8F',
+    nearPropColor: '#1E6F64',
+    groundFill: '#455A64',
+    groundCap: '#2DD4BF',
+    groundAccent: '#99F6E4',
+    platformFill: '#335C67',
+    platformCap: '#5EEAD4',
+    ropeColor: '#FDE68A',
+    ambientKind: 'bubble',
+    ambientColor: '#CCFBF1',
+    landmarkStyle: 'harbor',
+    monsters: [
+      makeMonster({ id: 'b-m1', name: '金辉史莱姆', shape: 'slime', bodyColor: '#FACC15', capColor: '#FEF9C3', eyeColor: '#451A03', size: 1.0, hpMul: 0.6, atkMul: 0.2, speed: 70, jumpChance: 0.01 }),
+      makeMonster({ id: 'b-m2', name: '星宝精灵', shape: 'sprite', bodyColor: '#F59E0B', capColor: '#FFFBEB', eyeColor: '#451A03', size: 1.0, hpMul: 0.6, atkMul: 0.2, speed: 90, jumpChance: 0.01, flying: true }),
+      makeMonster({ id: 'b-m3', name: '琉璃宝箱怪', shape: 'golem', bodyColor: '#D97706', capColor: '#FDE047', eyeColor: '#FEF08A', size: 1.15, hpMul: 1.0, atkMul: 0.2, speed: 30, jumpChance: 0.005 }),
+    ],
+    boss: { id: 'b-boss', name: '星穹宝箱王', bossTitle: '云端守宝灵', shape: 'golem', bodyColor: '#B45309', capColor: '#FEF08A', eyeColor: '#F59E0B', size: 1.6, hpMul: 3, atkMul: 0.4, speed: 50, jumpChance: 0.01 },
+  },
+  tower: {
+    id: 'tower',
+    name: '无尽星象塔',
+    skyTop: '#16132E',
+    skyMid: '#372B6B',
+    skyBottom: '#8C6BB1',
+    sunColor: '#E0E7FF',
+    farHillColor: '#2B2152',
+    midHillColor: '#221840',
+    nearPropColor: '#160E2B',
+    groundFill: '#2E254B',
+    groundCap: '#818CF8',
+    groundAccent: '#C4B5FD',
+    platformFill: '#433878',
+    platformCap: '#A78BFA',
+    ropeColor: '#FDE68A',
+    ambientKind: 'star',
+    ambientColor: '#E9D5FF',
+    landmarkStyle: 'tower',
+    monsters: [
+      makeMonster({ id: 'c6-m1', name: '梦泡史莱姆', shape: 'slime', bodyColor: '#818CF8', capColor: '#E0E7FF', eyeColor: '#1E1B4B', size: 1.08, hpMul: 1.25, atkMul: 1.18, speed: 95, jumpChance: 0.015 }),
+      makeMonster({ id: 'c6-m2', name: '心念精灵', shape: 'sprite', bodyColor: '#C084FC', capColor: '#FAE8FF', eyeColor: '#1E1B4B', size: 1.04, hpMul: 1.2, atkMul: 1.25, speed: 120, jumpChance: 0.01, flying: true }),
+      makeMonster({ id: 'c7-m3', name: '绯羽天狐', shape: 'fox', bodyColor: '#EA580C', capColor: '#FEF08A', eyeColor: '#0F172A', size: 1.08, hpMul: 1.32, atkMul: 1.28, speed: 124, jumpChance: 0.02 }),
+    ],
+    boss: { id: 'c7-boss', name: '穹顶炎龙像', bossTitle: '星塔镇守领主', shape: 'golem', bodyColor: '#6D28D9', capColor: '#FDE047', eyeColor: '#38BDF8', size: 2.15, hpMul: 9.2, atkMul: 1.82, speed: 84, jumpChance: 0.016 },
+  },
   c1: {
     id: 'c1',
     name: '星象研习院',
@@ -1014,12 +1075,83 @@ export function computePlayerStats(save: GameSave): ComputedStats {
   const tierMul = save.jobTier === 1 ? 1 : save.jobTier === 2 ? 1.24 : 1.52;
   const lv = Math.max(1, save.level);
 
-  const gearHp = (weapon?.hpBonus ?? 0) + (armor?.hpBonus ?? 0) + (charm?.hpBonus ?? 0);
-  const gearMp = (weapon?.mpBonus ?? 0) + (armor?.mpBonus ?? 0) + (charm?.mpBonus ?? 0);
-  const gearAtk = (weapon?.atkBonus ?? 0) + (armor?.atkBonus ?? 0) + (charm?.atkBonus ?? 0);
-  const gearDef = (weapon?.defBonus ?? 0) + (armor?.defBonus ?? 0) + (charm?.defBonus ?? 0);
-  const gearCrit = (weapon?.critBonus ?? 0) + (armor?.critBonus ?? 0) + (charm?.critBonus ?? 0);
-  const gearSpd = (weapon?.speedBonus ?? 0) + (armor?.speedBonus ?? 0) + (charm?.speedBonus ?? 0);
+  const starMul = (id?: string) => getStarStatMultiplier(id ? (save.gearEnhancements?.[id] ?? 0) : 0);
+  const starCrit = (id?: string) => getStarCritBonus(id ? (save.gearEnhancements?.[id] ?? 0) : 0);
+
+  let gearHp =
+    Math.round((weapon?.hpBonus ?? 0) * starMul(weapon?.id)) +
+    Math.round((armor?.hpBonus ?? 0) * starMul(armor?.id)) +
+    Math.round((charm?.hpBonus ?? 0) * starMul(charm?.id));
+  let gearMp =
+    Math.round((weapon?.mpBonus ?? 0) * starMul(weapon?.id)) +
+    Math.round((armor?.mpBonus ?? 0) * starMul(armor?.id)) +
+    Math.round((charm?.mpBonus ?? 0) * starMul(charm?.id));
+  let gearAtk =
+    Math.round((weapon?.atkBonus ?? 0) * starMul(weapon?.id)) +
+    Math.round((armor?.atkBonus ?? 0) * starMul(armor?.id)) +
+    Math.round((charm?.atkBonus ?? 0) * starMul(charm?.id));
+  const gearDef =
+    Math.round((weapon?.defBonus ?? 0) * starMul(weapon?.id)) +
+    Math.round((armor?.defBonus ?? 0) * starMul(armor?.id)) +
+    Math.round((charm?.defBonus ?? 0) * starMul(charm?.id));
+  let gearCrit =
+    (weapon?.critBonus ?? 0) + starCrit(weapon?.id) +
+    (armor?.critBonus ?? 0) + starCrit(armor?.id) +
+    (charm?.critBonus ?? 0) + starCrit(charm?.id);
+  let gearSpd = (weapon?.speedBonus ?? 0) + (armor?.speedBonus ?? 0) + (charm?.speedBonus ?? 0);
+
+  // Random Affixes on equipped gear
+  let affCritDmg = 0;
+  let affBossDmg = 0;
+  let affLifesteal = 0;
+  let affCoin = 0;
+  let affResonance = 0;
+  let affMpRegen = 0;
+  for (const gid of [weapon?.id, armor?.id, charm?.id]) {
+    if (!gid) continue;
+    const af = save.gearAffixes?.[gid];
+    if (!af) continue;
+    if (af.id === 'atk') gearAtk += af.value;
+    else if (af.id === 'hp') gearHp += af.value;
+    else if (af.id === 'crit') gearCrit += af.value / 100;
+    else if (af.id === 'critDmg') affCritDmg += af.value / 100;
+    else if (af.id === 'bossDmg') affBossDmg += af.value / 100;
+    else if (af.id === 'speed') gearSpd += af.value;
+    else if (af.id === 'lifesteal') affLifesteal += af.value;
+    else if (af.id === 'coin') affCoin += af.value / 100;
+    else if (af.id === 'resonance') affResonance += af.value / 100;
+    else if (af.id === 'mpRegen') affMpRegen += af.value;
+  }
+
+  // Set bonuses
+  const activeSet = computeActiveSetBonus([weapon, armor, charm]);
+
+  // Boss Soul Relic
+  const relicId = save.activeBossRelicId;
+  let relicAtk = 0;
+  let relicHp = 0;
+  let relicMp = 0;
+  let relicCrit = 0;
+  let relicCritDmg = 0;
+  let relicBossDmg = 0;
+  let relicLifesteal = 0;
+  let relicPierce = 0;
+  let relicRes = 0;
+  let relicCoin = 0;
+  let relicCdRed = 0;
+  let relicFeverMul = 1;
+  let relicDashCrit = false;
+  if (relicId === 'relic-c1') { relicDashCrit = true; relicAtk += 8; }
+  if (relicId === 'relic-c2') { relicCoin += 0.25; relicCrit += 0.05; }
+  if (relicId === 'relic-c3') { relicPierce += 1; relicCdRed += 0.08; }
+  if (relicId === 'relic-c4') { relicLifesteal += 5; relicHp += 85; }
+  if (relicId === 'relic-c5') { relicRes += 0.35; relicMp += 60; }
+  if (relicId === 'relic-c6') { relicCritDmg += 0.24; relicFeverMul = 1.4; }
+  if (relicId === 'relic-c7') { relicBossDmg += 0.28; relicAtk += 16; }
+
+  // Codex & Achievement permanent bonuses
+  const codex = computeCodexStats(save);
+  const ach = computeAchievementStats(save);
 
   // Passive build bonuses (only active job's passives apply)
   const p = (id: string) => getPassiveLevel(save, id);
@@ -1027,36 +1159,42 @@ export function computePlayerStats(save: GameSave): ComputedStats {
   const pDef = p('w-fortitude') * 4;
   const pAtk = p('w-breaker') * 6 + p('m-resonance') * 7 + p('a-pierce') * 6 + p('t-harvest') * 5;
   const pMp = p('m-flow') * 28;
-  const pMpRegen = p('m-flow') * 1.4;
+  const pMpRegen = p('m-flow') * 1.4 + affMpRegen;
   const pCrit = p('m-haste') * 0.03 + p('a-hawkeye') * 0.04 + p('t-lethal') * 0.045;
-  const pCritDmg = p('a-hawkeye') * 0.12 + p('t-lethal') * 0.14;
+  const pCritDmg = p('a-hawkeye') * 0.12 + p('t-lethal') * 0.14 + affCritDmg + relicCritDmg + (activeSet?.critDmgBonus ?? 0);
   const pSpeed = p('a-gale') * 12 + p('t-phantom') * 14;
-  const pSkillCdMul = Math.max(0.68, 1 - p('m-haste') * 0.05);
+  const pSkillCdMul = Math.max(0.58, 1 - p('m-haste') * 0.05 - (activeSet?.skillCdReduce ?? 0) - relicCdRed);
   const pDashCdMul = Math.max(0.55, 1 - p('t-phantom') * 0.08);
-  const pBossDmgMul = 1 + p('w-breaker') * 0.08;
+  const pBossDmgMul = 1 + p('w-breaker') * 0.08 + affBossDmg + (activeSet?.bossDmgBonus ?? 0) + relicBossDmg;
   const pShieldDurBonus = p('w-vanguard') * 0.7;
-  const pLifestealOnCrit = p('w-vanguard') * 3;
-  const pExtraPierce = Math.floor(p('a-pierce') / 2);
-  const pResonanceMul = 1 + p('m-resonance') * 0.12;
-  const pCoinBonus = p('a-gale') * 0.07 + p('t-harvest') * 0.06;
+  const pLifestealOnCrit = p('w-vanguard') * 3 + affLifesteal + relicLifesteal;
+  const pExtraPierce = Math.floor(p('a-pierce') / 2) + relicPierce;
+  const pResonanceMul = 1 + p('m-resonance') * 0.12 + affResonance + relicRes;
+  const pCoinBonus = p('a-gale') * 0.07 + p('t-harvest') * 0.06 + affCoin + (activeSet?.coinBonus ?? 0) + relicCoin + codex.coinBonus + ach.coinBonus;
   const pExpBonus = p('t-harvest') * 0.06;
 
   const pet = getPetById(save.activePetId);
   const petBonus = getPetBonus(save.activePetId);
+  const petLevel = Math.max(1, Math.min(3, save.petLevels?.[save.activePetId] ?? 1));
+  const petScale = 1 + (petLevel - 1) * 0.45;
 
-  const petHpBonus = petBonus.type === 'EXTRA_HEART' ? 40 : 0;
-  const coinBonus = (petBonus.type === 'EXTRA_COINS' ? 0.25 : 0) + pCoinBonus;
-  const expBonus = (petBonus.type === 'EXTRA_HINT' ? 0.15 : 0) + pExpBonus;
+  const petHpBonus = (petBonus.type === 'EXTRA_HEART' ? 40 : 0) * petScale;
+  const coinBonus = (petBonus.type === 'EXTRA_COINS' ? 0.25 * petScale : 0) + pCoinBonus;
+  const expBonus = (petBonus.type === 'EXTRA_HINT' ? 0.15 * petScale : 0) + pExpBonus;
+
+  const baseAtkTotal = (job.baseAtk + (lv - 1) * 5.2 + gearAtk + pAtk + relicAtk + codex.atkBonus + ach.atkBonus) * tierMul;
+  const finalAtk = Math.round(baseAtkTotal * (1 + (activeSet?.atkPct ?? 0)));
 
   return {
-    maxHp: Math.round((job.baseHp + (lv - 1) * 24) * (save.jobTier === 3 ? 1.15 : save.jobTier === 2 ? 1.07 : 1)) + gearHp + petHpBonus + pHp,
-    maxMp: Math.round((job.baseMp + (lv - 1) * 12) * (save.jobTier === 3 ? 1.15 : save.jobTier === 2 ? 1.08 : 1)) + gearMp + pMp,
-    atk: Math.round((job.baseAtk + (lv - 1) * 5.2 + gearAtk + pAtk) * tierMul),
-    def: Math.round(job.baseDef + (lv - 1) * 2.1 + gearDef + pDef),
-    critRate: Math.min(0.85, job.critBase + gearCrit + (save.jobTier - 1) * 0.04 + pCrit),
+    maxHp: Math.round((job.baseHp + (lv - 1) * 24) * (save.jobTier === 3 ? 1.15 : save.jobTier === 2 ? 1.07 : 1) + gearHp + petHpBonus + pHp + relicHp + codex.hpBonus + ach.hpBonus),
+    maxMp: Math.round((job.baseMp + (lv - 1) * 12) * (save.jobTier === 3 ? 1.15 : save.jobTier === 2 ? 1.08 : 1)) + gearMp + pMp + relicMp,
+    atk: finalAtk,
+    def: Math.round(job.baseDef + (lv - 1) * 2.1 + gearDef + pDef + codex.defBonus),
+    critRate: Math.min(0.92, job.critBase + gearCrit + (save.jobTier - 1) * 0.04 + pCrit + (activeSet?.critBonus ?? 0) + relicCrit + ach.critBonus),
     critDamageMul: 1.8 + pCritDmg,
-    moveSpeed: job.speed + gearSpd + (save.jobTier - 1) * 14 + pSpeed,
+    moveSpeed: job.speed + gearSpd + (save.jobTier - 1) * 14 + pSpeed + (activeSet?.speedBonus ?? 0) + ach.speedBonus,
     mpRegenBonus: pMpRegen,
+    hpRegenBonus: activeSet?.hpRegen ?? 0,
     skillCdMul: pSkillCdMul,
     dashCdMul: pDashCdMul,
     bossDmgMul: pBossDmgMul,
@@ -1064,10 +1202,17 @@ export function computePlayerStats(save: GameSave): ComputedStats {
     lifestealOnCrit: pLifestealOnCrit,
     extraPierce: pExtraPierce,
     resonanceBonusMul: pResonanceMul,
+    feverChargeMul: relicFeverMul,
     coinBonus,
     expBonus,
+    critSplash: Boolean(activeSet?.critSplash),
+    dashCritGuaranteed: Boolean(activeSet?.dashCritGuaranteed || relicDashCrit),
+    activeSetName: activeSet ? `${activeSet.name}(${activeSet.pieces}件)` : null,
+    activeSetSummary: activeSet?.summary ?? null,
     petName: pet?.name ?? '星栗鼠',
-    petBonusLabel: petBonus.label,
+    petBonusLabel: `${petBonus.label} (Lv.${petLevel})`,
+    petLevel,
+    weaponStar: weapon ? (save.gearEnhancements?.[weapon.id] ?? 0) : 0,
   };
 }
 
@@ -1324,6 +1469,28 @@ export function generateStageMap(summary: UnitSummary): MapDef {
     });
   }
 
+  const bouncePads: BouncePad[] = isBoss
+    ? [
+        { id: 'bp-b1', x: 200, y: groundY, w: 68, power: 820, bounceAnim: 0 },
+        { id: 'bp-b2', x: width - 200, y: groundY, w: 68, power: 820, bounceAnim: 0 },
+      ]
+    : [
+        { id: 'bp-1', x: 640, y: groundY, w: 68, power: 840, bounceAnim: 0 },
+        { id: 'bp-2', x: 1730, y: groundY, w: 68, power: 860, bounceAnim: 0 },
+      ];
+
+  const windZones: WindZone[] = isBoss
+    ? []
+    : [{ id: 'wz-1', x: 1080, y: 310, w: 110, h: groundY - 310, lift: 520 }];
+
+  if (!isBoss && platforms[6]) {
+    platforms[6].baseX = platforms[6].x;
+    platforms[6].moveAxis = 'x';
+    platforms[6].moveRange = 110;
+    platforms[6].moveSpeed = 1.1;
+    platforms[6].movePhase = 0;
+  }
+
   const continent = CONTINENTS.find((c) => c.id === summary.continentId);
   return {
     id: summary.id,
@@ -1340,6 +1507,8 @@ export function generateStageMap(summary: UnitSummary): MapDef {
     spawnY: groundY,
     platforms,
     ladders,
+    bouncePads,
+    windZones,
     portals,
     npcs: [],
     props,
@@ -1422,5 +1591,129 @@ export function generateBonusRoomMap(parentStageId: string, stageNumber: number,
     props,
     monsterSpawns,
     killGoal: 8,
+  };
+}
+
+export function generateJumpQuestMap(): MapDef {
+  const width = 1860;
+  const height = 1060;
+  const groundY = 920;
+
+  const platforms: Platform[] = [
+    { id: 'ground', x: 0, y: groundY, w: width, h: height - groundY, oneWay: false, style: 'ground' },
+    { id: 'jq-1', x: 260, y: 790, w: 200, h: 22, oneWay: true, style: 'float' },
+    { id: 'jq-2', x: 560, y: 700, w: 180, h: 22, oneWay: true, style: 'float', baseX: 560, moveAxis: 'x', moveRange: 85, moveSpeed: 1.4, movePhase: 0 },
+    { id: 'jq-3', x: 890, y: 610, w: 210, h: 22, oneWay: true, style: 'bridge' },
+    { id: 'jq-4', x: 1210, y: 515, w: 180, h: 22, oneWay: true, style: 'float', baseY: 515, moveAxis: 'y', moveRange: 55, moveSpeed: 1.6, movePhase: 1 },
+    { id: 'jq-5', x: 860, y: 400, w: 190, h: 22, oneWay: true, style: 'ledge', baseX: 860, moveAxis: 'x', moveRange: 100, moveSpeed: 1.7, movePhase: 2 },
+    { id: 'jq-6', x: 510, y: 315, w: 190, h: 22, oneWay: true, style: 'float' },
+    { id: 'jq-top', x: 780, y: 205, w: 300, h: 24, oneWay: true, style: 'bridge' },
+  ];
+
+  const bouncePads: BouncePad[] = [
+    { id: 'jq-bp1', x: 180, y: groundY, w: 72, power: 820, bounceAnim: 0 },
+    { id: 'jq-bp2', x: 995, y: 610, w: 72, power: 780, bounceAnim: 0 },
+    { id: 'jq-bp3', x: 605, y: 315, w: 72, power: 760, bounceAnim: 0 },
+  ];
+
+  const windZones: WindZone[] = [
+    { id: 'jq-wz1', x: 1440, y: 290, w: 130, h: 630, lift: 560 },
+  ];
+
+  const portals: Portal[] = [
+    { id: 'jq-exit', x: 90, y: groundY, label: '返回星语村', sublabel: '放弃本轮挑战', target: 'town', color: '#94A3B8' },
+    { id: 'jq-win', x: 930, y: 205, label: '🏆 登顶宝箱门', sublabel: '按 F 领取跳跳乐大奖', target: 'jump-finish', color: '#2DD4BF' },
+  ];
+
+  return {
+    id: 'jump-quest',
+    biomeId: 'jump',
+    name: '云端跳跳乐秘境',
+    stageNumber: 1,
+    width,
+    height,
+    groundY,
+    isTown: false,
+    isBossStage: false,
+    isJumpQuest: true,
+    spawnX: 160,
+    spawnY: groundY,
+    platforms,
+    ladders: [
+      { id: 'jq-lad-1', x: 360, yTop: 790, yBottom: groundY, kind: 'rope' },
+    ],
+    bouncePads,
+    windZones,
+    portals,
+    npcs: [],
+    props: [
+      { x: 460, y: groundY, kind: 'crystal', scale: 1.2, color: '#5EEAD4' },
+      { x: 1200, y: groundY, kind: 'crystal', scale: 1.2, color: '#FDE047' },
+      { x: 930, y: 205, kind: 'arch', scale: 1.1, color: '#5EEAD4' },
+    ],
+    monsterSpawns: [],
+    killGoal: 1,
+  };
+}
+
+export function generateTowerFloorMap(floor: number): MapDef {
+  const isBossFloor = floor % 5 === 0;
+  const width = 1880;
+  const height = 800;
+  const groundY = 655;
+
+  const platforms: Platform[] = [
+    { id: 'ground', x: 0, y: groundY, w: width, h: height - groundY, oneWay: false, style: 'ground' },
+    { id: 'tw-l1', x: 260, y: 520, w: 300, h: 24, oneWay: true, style: 'float' },
+    { id: 'tw-c1', x: 760, y: 470, w: 360, h: 24, oneWay: true, style: 'bridge', baseX: 760, moveAxis: 'x', moveRange: 90, moveSpeed: 1.15, movePhase: floor },
+    { id: 'tw-r1', x: 1320, y: 520, w: 300, h: 24, oneWay: true, style: 'float' },
+    { id: 'tw-top', x: 810, y: 340, w: 260, h: 22, oneWay: true, style: 'ledge' },
+  ];
+
+  const bouncePads: BouncePad[] = [
+    { id: 'tw-bp1', x: 170, y: groundY, w: 68, power: 840, bounceAnim: 0 },
+    { id: 'tw-bp2', x: width - 170, y: groundY, w: 68, power: 840, bounceAnim: 0 },
+  ];
+
+  return {
+    id: `tower-f${floor}`,
+    biomeId: 'tower',
+    name: `无尽星象塔 · 第 ${floor} 层${isBossFloor ? ' (领主)' : ''}`,
+    stageNumber: Math.max(2, floor + 2),
+    width,
+    height,
+    groundY,
+    isTown: false,
+    isBossStage: isBossFloor,
+    isTowerFloor: true,
+    towerFloor: floor,
+    spawnX: 240,
+    spawnY: groundY,
+    platforms,
+    ladders: [
+      { id: 'tw-lad1', x: 410, yTop: 520, yBottom: groundY, kind: 'rope' },
+      { id: 'tw-lad2', x: 1470, yTop: 520, yBottom: groundY, kind: 'rope' },
+    ],
+    bouncePads,
+    windZones: [],
+    portals: [
+      { id: 'tw-exit', x: 100, y: groundY, label: '返回星语村', sublabel: '结算并保存最高层', target: 'town', color: '#94A3B8' },
+    ],
+    npcs: [],
+    props: [
+      { x: 520, y: groundY, kind: 'crystal', scale: 1.15, color: '#A78BFA' },
+      { x: 940, y: groundY, kind: 'arch', scale: 1.15, color: '#818CF8' },
+      { x: 1360, y: groundY, kind: 'crystal', scale: 1.15, color: '#FDE047' },
+    ],
+    monsterSpawns: [
+      { x: 600, y: groundY, platformIndex: 0 },
+      { x: 980, y: groundY, platformIndex: 0 },
+      { x: 1320, y: groundY, platformIndex: 0 },
+      { x: 410, y: 520, platformIndex: 1 },
+      { x: 940, y: 470, platformIndex: 2 },
+      { x: 1470, y: 520, platformIndex: 3 },
+      { x: 940, y: 340, platformIndex: 4 },
+    ],
+    killGoal: isBossFloor ? 1 : Math.min(16, 7 + Math.floor(floor * 0.7)),
   };
 }

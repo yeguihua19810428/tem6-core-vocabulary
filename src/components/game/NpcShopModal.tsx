@@ -19,6 +19,14 @@ import {
   JOBS,
   POTIONS,
 } from '../../game/data';
+import {
+  getPetEvoCost,
+  getPetEvoTitle,
+  getPetSkill,
+  MAX_PET_LEVEL,
+  SCROLL_SHOP_PRICE,
+  STONE_SHOP_PRICE,
+} from '../../game/systems';
 import type { EquipmentItem, GameSave, GearSlot, JobId, PotionId } from '../../game/types';
 
 interface NpcShopModalProps {
@@ -27,10 +35,12 @@ interface NpcShopModalProps {
   onClose: () => void;
   onBuyPotion: (id: PotionId, qty?: number) => boolean;
   onBuyGear: (gearId: string) => boolean;
+  onBuyMaterial: (kind: 'scroll' | 'stone', qty?: number) => boolean;
   onEquipGear: (gearId: string) => boolean;
   onSwitchJob: (jobId: JobId) => void;
   onAdvanceJob: () => boolean;
   onSelectOrUnlockPet: (petId: string) => boolean;
+  onEvolvePet: (petId: string) => boolean;
 }
 
 type SlotFilter = 'all' | GearSlot;
@@ -65,10 +75,12 @@ export function NpcShopModal({
   onClose,
   onBuyPotion,
   onBuyGear,
+  onBuyMaterial,
   onEquipGear,
   onSwitchJob,
   onAdvanceJob,
   onSelectOrUnlockPet,
+  onEvolvePet,
 }: NpcShopModalProps) {
   const [slotFilter, setSlotFilter] = useState<SlotFilter>('all');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -263,6 +275,87 @@ export function NpcShopModal({
                       </div>
                     );
                   })}
+                </div>
+              </section>
+
+              {/* Materials */}
+              <section>
+                <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-amber-100">
+                  <Sparkles className="h-4 w-4 text-sky-300" />
+                  星辉强化与洗练材料
+                </h3>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {[
+                    {
+                      kind: 'scroll' as const,
+                      name: '星辉强化卷',
+                      owned: save.starScrolls ?? 0,
+                      price: SCROLL_SHOP_PRICE,
+                      desc: '用于装备星之力强化 (+1~+10★)，失败不碎不降并累计保底',
+                      color: '#38BDF8',
+                    },
+                    {
+                      kind: 'stone' as const,
+                      name: '洗练星石',
+                      owned: save.reforgeStones ?? 0,
+                      price: STONE_SHOP_PRICE,
+                      desc: '重铸装备随机词缀（精良/稀有/史诗/传说）',
+                      color: '#C084FC',
+                    },
+                  ].map((mat) => (
+                    <div
+                      key={mat.kind}
+                      className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-950/55 p-3.5"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="h-3 w-3 rounded-full" style={{ backgroundColor: mat.color }} />
+                            <span className="font-semibold text-slate-100">{mat.name}</span>
+                          </div>
+                          <span className="text-xs text-slate-400 tabular-nums">持有 {mat.owned}</span>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-400">{mat.desc}</p>
+                        <div className="mt-1.5 text-xs font-semibold text-amber-300 tabular-nums">
+                          {mat.price} 金币 / 个
+                        </div>
+                      </div>
+                      <div className="mt-3 grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={save.coins < mat.price}
+                          onClick={() => {
+                            if (onBuyMaterial(mat.kind, 1)) {
+                              setFeedback({ type: 'ok', text: `已购入 ${mat.name} ×1` });
+                            }
+                          }}
+                          className={`h-9 rounded-lg text-xs font-semibold ${
+                            save.coins >= mat.price
+                              ? 'bg-slate-800 text-slate-100 hover:bg-amber-400 hover:text-slate-950'
+                              : 'cursor-not-allowed bg-slate-800/60 text-slate-500'
+                          }`}
+                        >
+                          购买 ×1
+                        </button>
+                        <button
+                          type="button"
+                          disabled={save.coins < mat.price * 3}
+                          onClick={() => {
+                            if (onBuyMaterial(mat.kind, 3)) {
+                              setFeedback({ type: 'ok', text: `已购入 ${mat.name} ×3` });
+                            }
+                          }}
+                          className={`h-9 rounded-lg text-xs font-semibold ${
+                            save.coins >= mat.price * 3
+                              ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                              : 'cursor-not-allowed bg-slate-800/60 text-slate-500'
+                          }`}
+                        >
+                          购买 ×3
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </section>
 
@@ -470,7 +563,11 @@ export function NpcShopModal({
                     const unlocked = save.unlockedPetIds.includes(pet.id);
                     const active = save.activePetId === pet.id;
                     const bonus = getPetBonus(pet.id);
+                    const petLv = save.petLevels?.[pet.id] ?? 1;
+                    const evoCost = getPetEvoCost(petLv);
+                    const petSkill = getPetSkill(pet.id);
                     const canAfford = save.coins >= pet.unlockCostCoins;
+                    const canEvolve = unlocked && petLv < MAX_PET_LEVEL && save.coins >= evoCost;
                     return (
                       <div
                         key={pet.id}
@@ -488,31 +585,62 @@ export function NpcShopModal({
                                 style={{ backgroundColor: pet.primaryColor }}
                               />
                               <span className="font-bold text-slate-100">{pet.name}</span>
-                              <span className="text-xs text-slate-400">{pet.species}</span>
+                              {unlocked && (
+                                <span className="rounded bg-amber-400/20 px-1 text-[10px] font-bold text-amber-300">
+                                  Lv.{petLv}
+                                </span>
+                              )}
                             </div>
                             {!unlocked && <Lock className="h-3.5 w-3.5 text-slate-500" />}
                             {active && <Check className="h-4 w-4 text-emerald-300" />}
                           </div>
-                          <p className="mt-1.5 text-xs text-amber-200/90">{bonus.label}</p>
-                          <p className="mt-1 text-xs text-slate-400">{pet.battleCry}</p>
+                          {unlocked && (
+                            <p className="mt-0.5 text-[10px] text-sky-300">{getPetEvoTitle(petLv)}</p>
+                          )}
+                          <p className="mt-1 text-xs text-amber-200/90">{bonus.label}</p>
+                          <p className="mt-1 text-[11px] text-slate-300">
+                            主动技(G)：<span className="font-semibold" style={{ color: petSkill.color }}>{petSkill.name}</span>
+                          </p>
                         </div>
 
-                        <button
-                          type="button"
-                          disabled={active || (!unlocked && !canAfford)}
-                          onClick={() => handlePetAction(pet.id)}
-                          className={`mt-3 h-10 w-full whitespace-nowrap rounded-lg px-3 text-xs font-semibold tabular-nums transition ${
-                            active
-                              ? 'bg-emerald-500/20 text-emerald-200'
-                              : unlocked
-                                ? 'bg-slate-800 text-slate-100 hover:bg-amber-400 hover:text-slate-950'
-                                : canAfford
-                                  ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
-                                  : 'cursor-not-allowed bg-slate-800 text-slate-500'
-                          }`}
-                        >
-                          {active ? '同行中' : unlocked ? '召唤同行' : `契约 · ${pet.unlockCostCoins} 金币`}
-                        </button>
+                        <div className="mt-3 flex flex-col gap-1.5">
+                          <button
+                            type="button"
+                            disabled={active || (!unlocked && !canAfford)}
+                            onClick={() => handlePetAction(pet.id)}
+                            className={`h-9 w-full whitespace-nowrap rounded-lg px-3 text-xs font-semibold tabular-nums transition ${
+                              active
+                                ? 'bg-emerald-500/20 text-emerald-200'
+                                : unlocked
+                                  ? 'bg-slate-800 text-slate-100 hover:bg-amber-400 hover:text-slate-950'
+                                  : canAfford
+                                    ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                                    : 'cursor-not-allowed bg-slate-800 text-slate-500'
+                            }`}
+                          >
+                            {active ? '同行中' : unlocked ? '召唤同行' : `契约 · ${pet.unlockCostCoins} 金币`}
+                          </button>
+                          {unlocked && (
+                            <button
+                              type="button"
+                              disabled={!canEvolve}
+                              onClick={() => {
+                                if (onEvolvePet(pet.id)) {
+                                  setFeedback({ type: 'ok', text: `「${pet.name}」已进化至 Lv.${petLv + 1}！` });
+                                }
+                              }}
+                              className={`h-8 w-full rounded-lg text-[11px] font-bold transition ${
+                                petLv >= MAX_PET_LEVEL
+                                  ? 'bg-amber-500/15 text-amber-300'
+                                  : canEvolve
+                                    ? 'bg-sky-400 text-slate-950 hover:bg-sky-300'
+                                    : 'cursor-not-allowed bg-slate-800/80 text-slate-500'
+                              }`}
+                            >
+                              {petLv >= MAX_PET_LEVEL ? '已觉醒满阶' : `喂养进化 · ${evoCost} 金币`}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}

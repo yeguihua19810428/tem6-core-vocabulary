@@ -15,6 +15,7 @@ import type { StageSummary } from '../../game/types';
 interface StageClearBannerProps {
   summary: StageSummary;
   onNextStage: (stageId: string) => void;
+  onEnterTower: (floor: number) => void;
   onRetry: () => void;
   onOpenWorldMap: () => void;
   onEnterTown: () => void;
@@ -25,6 +26,7 @@ interface StageClearBannerProps {
 export const StageClearBanner: React.FC<StageClearBannerProps> = ({
   summary,
   onNextStage,
+  onEnterTower,
   onRetry,
   onOpenWorldMap,
   onEnterTown,
@@ -84,6 +86,21 @@ export const StageClearBanner: React.FC<StageClearBannerProps> = ({
           </div>
         </div>
 
+        {/* Special Rewards (Scrolls / Stones / Boss Relic) */}
+        {((summary.scrollsGained ?? 0) > 0 || (summary.stonesGained ?? 0) > 0 || summary.relicDroppedName) && (
+          <div className="flex flex-wrap items-center justify-center gap-3 rounded-xl border border-sky-300/30 bg-sky-500/10 px-3 py-2 text-xs">
+            {(summary.scrollsGained ?? 0) > 0 && (
+              <span className="font-bold text-sky-200">星辉强化卷 +{summary.scrollsGained}</span>
+            )}
+            {(summary.stonesGained ?? 0) > 0 && (
+              <span className="font-bold text-purple-200">洗练星石 +{summary.stonesGained}</span>
+            )}
+            {summary.relicDroppedName && (
+              <span className="font-bold text-amber-200">💎 首领魂核「{summary.relicDroppedName}」</span>
+            )}
+          </div>
+        )}
+
         {/* Level up / Job advance notice */}
         {(summary.leveledUp || summary.canAdvanceJob) && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300/45 bg-amber-400/15 px-3 py-2 text-xs text-amber-100">
@@ -136,7 +153,16 @@ export const StageClearBanner: React.FC<StageClearBannerProps> = ({
 
         {/* Action Buttons */}
         <div className="grid grid-cols-2 gap-2">
-          {win && summary.nextStageId ? (
+          {win && summary.isTowerFloor && summary.towerFloor ? (
+            <button
+              type="button"
+              onClick={() => onEnterTower(summary.towerFloor! + 1)}
+              className="col-span-2 flex h-11 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-400 to-cyan-400 text-sm font-bold text-slate-950 transition hover:from-sky-300 hover:to-cyan-300"
+            >
+              继续攀登第 {summary.towerFloor + 1} 层
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          ) : win && summary.nextStageId ? (
             <button
               type="button"
               onClick={() => onNextStage(summary.nextStageId!)}

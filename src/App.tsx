@@ -6,6 +6,7 @@ import { WorldSelectModal } from './components/game/WorldSelectModal';
 import { InventoryModal, type InventoryTab } from './components/game/InventoryModal';
 import { NpcShopModal } from './components/game/NpcShopModal';
 import { CodexModal } from './components/game/CodexModal';
+import { ProgressionModal } from './components/game/ProgressionModal';
 import { StageClearBanner } from './components/game/StageClearBanner';
 import { MapleVocabEngine } from './game/engine';
 import { exportSaveJson, importSaveJson, loadSave } from './game/storage';
@@ -28,6 +29,7 @@ function GameShell() {
   const [worldMapOpen, setWorldMapOpen] = useState(false);
   const [inventoryOpen, setInventoryOpen] = useState(false);
   const [inventoryInitialTab, setInventoryInitialTab] = useState<InventoryTab>('gear');
+  const [progressionOpen, setProgressionOpen] = useState(false);
   const [npcModal, setNpcModal] = useState<NpcModalType>(null);
 
   const syncSave = useCallback(() => {
@@ -37,7 +39,7 @@ function GameShell() {
     }
   }, []);
 
-  const anyModalOpen = worldMapOpen || inventoryOpen || npcModal !== null;
+  const anyModalOpen = worldMapOpen || inventoryOpen || progressionOpen || npcModal !== null;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -93,6 +95,7 @@ function GameShell() {
   const closeAllModals = useCallback(() => {
     setWorldMapOpen(false);
     setInventoryOpen(false);
+    setProgressionOpen(false);
     setNpcModal(null);
   }, []);
 
@@ -227,6 +230,107 @@ function GameShell() {
     [syncSave],
   );
 
+  const handleEnterJumpQuest = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    pausedByModalRef.current = false;
+    closeAllModals();
+    engine.enterJumpQuest();
+    syncSave();
+  }, [closeAllModals, syncSave]);
+
+  const handleEnterTower = useCallback(
+    (floor: number) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      pausedByModalRef.current = false;
+      closeAllModals();
+      void engine.enterTower(floor).then(() => syncSave());
+    },
+    [closeAllModals, syncSave],
+  );
+
+  const handleEnhanceGear = useCallback(
+    (gearId: string) => {
+      const engine = engineRef.current;
+      if (!engine) return { ok: false, success: false, message: '引擎未就绪', newStar: 0 };
+      const res = engine.enhanceGear(gearId);
+      syncSave();
+      return res;
+    },
+    [syncSave],
+  );
+
+  const handleReforgeGear = useCallback(
+    (gearId: string) => {
+      const engine = engineRef.current;
+      if (!engine) return { ok: false, label: '引擎未就绪' };
+      const res = engine.reforgeGear(gearId);
+      syncSave();
+      return res;
+    },
+    [syncSave],
+  );
+
+  const handleBuyMaterial = useCallback(
+    (kind: 'scroll' | 'stone', qty = 1): boolean => {
+      const engine = engineRef.current;
+      if (!engine) return false;
+      const ok = engine.buyMaterial(kind, qty);
+      syncSave();
+      return ok;
+    },
+    [syncSave],
+  );
+
+  const handleEquipBossRelic = useCallback(
+    (relicId: string | null): boolean => {
+      const engine = engineRef.current;
+      if (!engine) return false;
+      const ok = engine.equipBossRelic(relicId);
+      syncSave();
+      return ok;
+    },
+    [syncSave],
+  );
+
+  const handleEvolvePet = useCallback(
+    (petId: string): boolean => {
+      const engine = engineRef.current;
+      if (!engine) return false;
+      const ok = engine.evolvePet(petId);
+      syncSave();
+      return ok;
+    },
+    [syncSave],
+  );
+
+  const handleTriggerPetSkill = useCallback(() => {
+    engineRef.current?.triggerPetSkill();
+  }, []);
+
+  const handleClaimDailyQuest = useCallback(
+    (questId: string): boolean => {
+      const engine = engineRef.current;
+      if (!engine) return false;
+      const ok = engine.claimDailyQuest(questId);
+      syncSave();
+      return ok;
+    },
+    [syncSave],
+  );
+
+  const handleClaimAchievement = useCallback(
+    (achId: string): boolean => {
+      const engine = engineRef.current;
+      if (!engine) return false;
+      const ok = engine.claimAchievement(achId);
+      syncSave();
+      return ok;
+    },
+    [syncSave],
+  );
+
   const handleUpgradeSkill = useCallback(
     (skillId: string): boolean => {
       const engine = engineRef.current;
@@ -351,13 +455,21 @@ function GameShell() {
           }}
           onOpenInventory={(initialTab) => {
             setWorldMapOpen(false);
+            setProgressionOpen(false);
             setNpcModal(null);
             setInventoryInitialTab(initialTab ?? 'gear');
             setInventoryOpen(true);
           }}
+          onOpenProgression={() => {
+            setWorldMapOpen(false);
+            setInventoryOpen(false);
+            setNpcModal(null);
+            setProgressionOpen(true);
+          }}
           onOpenCodex={() => {
             setWorldMapOpen(false);
             setInventoryOpen(false);
+            setProgressionOpen(false);
             setNpcModal('codex');
           }}
           onEnterTown={handleEnterTown}
@@ -368,6 +480,7 @@ function GameShell() {
           onAnswerChallenge={handleAnswerChallenge}
           onSpeakWord={handleSpeakWord}
           onInteract={handleInteract}
+          onTriggerPetSkill={handleTriggerPetSkill}
           onTouchInput={handleTouchInput}
           onHardReset={handleHardReset}
           onExportSave={handleExportSave}
@@ -378,9 +491,17 @@ function GameShell() {
         <StageClearBanner
           summary={hud.summary}
           onNextStage={(stageId) => handleEnterStage(stageId)}
-          onRetry={() => { if (hud?.summary) handleEnterStage(hud.summary.stageId); }}
+          onEnterTower={handleEnterTower}
+          onRetry={() => {
+            const sum = hud?.summary;
+            if (!sum) return;
+            if (sum.isTowerFloor && sum.towerFloor) handleEnterTower(sum.towerFloor);
+            else if (sum.stageId === 'jump-quest') handleEnterJumpQuest();
+            else handleEnterStage(sum.stageId);
+          }}
           onOpenWorldMap={() => {
             setInventoryOpen(false);
+            setProgressionOpen(false);
             setNpcModal(null);
             setWorldMapOpen(true);
           }}
@@ -388,6 +509,7 @@ function GameShell() {
           onOpenMentor={() => {
             setWorldMapOpen(false);
             setInventoryOpen(false);
+            setProgressionOpen(false);
             setNpcModal('mentor');
           }}
           onSpeakWord={(word) => handleSpeakWord(word)}
@@ -401,6 +523,8 @@ function GameShell() {
           onClose={() => setWorldMapOpen(false)}
           onEnterTown={handleEnterTown}
           onEnterStage={handleEnterStage}
+          onEnterTower={handleEnterTower}
+          onEnterJumpQuest={handleEnterJumpQuest}
         />
       )}
 
@@ -410,14 +534,27 @@ function GameShell() {
           initialTab={inventoryInitialTab}
           onClose={() => setInventoryOpen(false)}
           onEquipGear={handleEquipGear}
+          onEnhanceGear={handleEnhanceGear}
+          onReforgeGear={handleReforgeGear}
+          onEquipBossRelic={handleEquipBossRelic}
           onSwitchJob={handleSwitchJob}
           onAdvanceJob={handleAdvanceJob}
           onSelectOrUnlockPet={handleSelectOrUnlockPet}
+          onEvolvePet={handleEvolvePet}
           onUpgradeSkill={handleUpgradeSkill}
           onUpgradePassive={handleUpgradePassive}
           onResetSkillPoints={handleResetSkillPoints}
           onImportSave={handleImportSave}
           onExportSave={handleExportSave}
+        />
+      )}
+
+      {progressionOpen && (
+        <ProgressionModal
+          save={save}
+          onClose={() => setProgressionOpen(false)}
+          onClaimDailyQuest={handleClaimDailyQuest}
+          onClaimAchievement={handleClaimAchievement}
         />
       )}
 
@@ -428,10 +565,12 @@ function GameShell() {
           onClose={() => setNpcModal(null)}
           onBuyPotion={handleBuyPotion}
           onBuyGear={handleBuyGear}
+          onBuyMaterial={handleBuyMaterial}
           onEquipGear={handleEquipGear}
           onSwitchJob={handleSwitchJob}
           onAdvanceJob={handleAdvanceJob}
           onSelectOrUnlockPet={handleSelectOrUnlockPet}
+          onEvolvePet={handleEvolvePet}
         />
       )}
 

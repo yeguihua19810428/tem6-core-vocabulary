@@ -19,6 +19,8 @@ import {
   ArrowLeft,
   ArrowRight,
   Lock,
+  ClipboardList,
+  ScrollText,
 } from 'lucide-react';
 import { JOBS, POTION_MAP } from '../../game/data';
 import type {
@@ -33,6 +35,7 @@ interface GameHudProps {
   save: GameSave;
   onOpenWorldMap: () => void;
   onOpenInventory: (initialTab?: 'gear' | 'skills' | 'class' | 'save') => void;
+  onOpenProgression: () => void;
   onOpenCodex: () => void;
   onEnterTown: () => void;
   onTogglePause: () => void;
@@ -42,6 +45,7 @@ interface GameHudProps {
   onAnswerChallenge: (idx: number) => void;
   onSpeakWord: () => void;
   onInteract: () => void;
+  onTriggerPetSkill: () => void;
   onTouchInput: (key: keyof InputState, pressed: boolean) => void;
   onHardReset: () => void;
   onExportSave: () => void;
@@ -73,6 +77,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   save,
   onOpenWorldMap,
   onOpenInventory,
+  onOpenProgression,
   onOpenCodex,
   onEnterTown,
   onTogglePause,
@@ -82,6 +87,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onAnswerChallenge,
   onSpeakWord,
   onInteract,
+  onTriggerPetSkill,
   onTouchInput,
   onHardReset,
   onExportSave,
@@ -206,19 +212,29 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
 
-          {/* Coins & Fever */}
+          {/* Coins, Materials & Fever */}
           <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] tabular-nums">
-            <span className="flex items-center gap-1 font-semibold text-amber-300">
-              <Coins className="h-3.5 w-3.5" />
-              {hud.player.coins}
-            </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-2">
+              <span className="flex items-center gap-0.5 font-semibold text-amber-300">
+                <Coins className="h-3.5 w-3.5" />
+                {hud.player.coins}
+              </span>
+              <span className="flex items-center gap-0.5 text-[10px] text-sky-300" title="星辉强化卷">
+                <ScrollText className="h-3 w-3" />
+                {hud.player.starScrolls}
+              </span>
+              <span className="flex items-center gap-0.5 text-[10px] text-purple-300" title="洗练星石">
+                <Sparkles className="h-3 w-3" />
+                {hud.player.reforgeStones}
+              </span>
+            </div>
+            <div className="flex items-center gap-1">
               <Flame
                 className={`h-3.5 w-3.5 ${
                   hud.player.feverActive ? 'text-orange-400' : 'text-amber-500/80'
                 }`}
               />
-              <div className="h-2 w-16 overflow-hidden rounded bg-slate-900 ring-1 ring-white/10">
+              <div className="h-2 w-12 overflow-hidden rounded bg-slate-900 ring-1 ring-white/10">
                 <div
                   className={`h-full transition-[width] duration-150 ${
                     hud.player.feverActive
@@ -230,7 +246,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               </div>
               <span className="text-[10px] font-semibold text-amber-200">
                 {hud.player.feverActive
-                  ? `狂热 ${hud.player.feverTimeLeft.toFixed(0)}s`
+                  ? `${hud.player.feverTimeLeft.toFixed(0)}s`
                   : `${Math.floor(feverPct)}%`}
               </span>
             </div>
@@ -245,9 +261,17 @@ export const GameHud: React.FC<GameHudProps> = ({
               <span className="truncate font-semibold text-amber-100">
                 {hud.mapName}
               </span>
-              {hud.isBonusRoom ? (
+              {hud.isJumpQuest ? (
+                <span className="whitespace-nowrap shrink-0 tabular-nums text-[11px] font-bold text-emerald-300">
+                  剩余 {Math.ceil(hud.bonusTimeLeft)}s · 冲向终点
+                </span>
+              ) : hud.isBonusRoom ? (
                 <span className="whitespace-nowrap shrink-0 tabular-nums text-[11px] font-bold text-amber-300">
                   剩余 {Math.ceil(hud.bonusTimeLeft)}s · 秘境狂捞中
+                </span>
+              ) : hud.isTowerFloor ? (
+                <span className="whitespace-nowrap shrink-0 tabular-nums text-[11px] font-bold text-sky-300">
+                  第 {hud.towerFloor} 层 · 守卫 {hud.stageProgress.kills}/{hud.stageProgress.goal}
                 </span>
               ) : !hud.isTown && (
                 <span className="whitespace-nowrap shrink-0 tabular-nums text-[11px] text-slate-300">
@@ -256,6 +280,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </span>
               )}
             </div>
+            {hud.wordStreak >= 2 && !hud.isTown && (
+              <div className="w-full rounded bg-indigo-500/25 px-2 py-0.5 text-center text-[10px] font-bold text-indigo-100">
+                🔥 词魂连对 ×{hud.wordStreak}
+                {hud.wordStreakTierLabel ? ` · ${hud.wordStreakTierLabel}` : ' · 再答对即可激活Ⅰ阶增益'}
+              </div>
+            )}
             {hud.bonusPortalHint && (
               <div className="w-full rounded bg-amber-400/20 px-2 py-0.5 text-center text-[10px] font-bold text-amber-200">
                 ✨ 隐藏奖励房光门已在上方平台开启！（金色圆点）
@@ -443,6 +473,19 @@ export const GameHud: React.FC<GameHudProps> = ({
             )}
             <button
               type="button"
+              onClick={onOpenProgression}
+              className="relative flex h-9 items-center gap-1 rounded-lg border border-amber-200/20 bg-slate-950/80 px-2.5 text-xs font-medium text-amber-100 whitespace-nowrap shrink-0 backdrop-blur-md transition hover:border-amber-300/60"
+            >
+              <ClipboardList className="h-3.5 w-3.5 text-amber-300" />
+              <span className="hidden md:inline">委托</span>
+              {hud.claimableCount > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white ring-2 ring-slate-950">
+                  {hud.claimableCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={onOpenCodex}
               className="flex h-9 items-center gap-1 rounded-lg border border-amber-200/20 bg-slate-950/80 px-2.5 text-xs font-medium text-slate-100 whitespace-nowrap shrink-0 backdrop-blur-md transition hover:border-sky-300/60"
             >
@@ -612,6 +655,34 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               )}
             </button>
+
+            {/* Pet Active Skill (G) */}
+            {!hud.isTown && (
+              <button
+                type="button"
+                title={`灵伴技：${hud.player.petSkillName} (G)`}
+                onClick={onTriggerPetSkill}
+                className={`relative flex h-11 w-11 flex-col items-center justify-center overflow-hidden rounded-lg border transition sm:w-13 ${
+                  hud.player.petSkillCooldown > 0
+                    ? 'border-slate-600 bg-slate-900/90 text-slate-400'
+                    : 'border-amber-300/50 bg-amber-950/45 text-amber-100 hover:border-amber-200'
+                }`}
+              >
+                <kbd className="absolute left-1 top-0.5 font-mono text-[9px] text-amber-300">G</kbd>
+                <span
+                  className="mt-2 truncate px-0.5 text-[10px] font-bold"
+                  style={{ color: hud.player.petSkillCooldown > 0 ? undefined : hud.player.petSkillColor }}
+                >
+                  {hud.player.petSkillName.slice(0, 4)}
+                </span>
+                <span className="text-[9px] text-amber-200/80">灵伴</span>
+                {hud.player.petSkillCooldown > 0 && (
+                  <div className="absolute inset-0 flex items-center justify-center bg-slate-950/70 text-xs font-bold tabular-nums text-amber-200">
+                    {hud.player.petSkillCooldown.toFixed(1)}
+                  </div>
+                )}
+              </button>
+            )}
 
             {/* Basic Attack */}
             <button

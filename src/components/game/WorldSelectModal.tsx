@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { X, Home, Crown, CheckCircle2, Swords } from 'lucide-react';
+import { X, Home, Crown, CheckCircle2, Swords, TowerControl, Cloud } from 'lucide-react';
 import { BUILTIN_UNIT_SUMMARIES, CONTINENTS } from '../../data';
 import {
   getContinentTotalStages,
@@ -14,6 +14,8 @@ interface WorldSelectModalProps {
   onClose: () => void;
   onEnterTown: () => void;
   onEnterStage: (stageId: string) => void;
+  onEnterTower: (floor: number) => void;
+  onEnterJumpQuest: () => void;
 }
 
 export const WorldSelectModal: React.FC<WorldSelectModalProps> = ({
@@ -22,6 +24,8 @@ export const WorldSelectModal: React.FC<WorldSelectModalProps> = ({
   onClose,
   onEnterTown,
   onEnterStage,
+  onEnterTower,
+  onEnterJumpQuest,
 }) => {
   const initialContinent = useMemo<ContinentId>(() => {
     const cur = BUILTIN_UNIT_SUMMARIES.find((u) => u.id === currentMapId);
@@ -72,6 +76,64 @@ export const WorldSelectModal: React.FC<WorldSelectModalProps> = ({
               className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/15 bg-slate-800/80 text-slate-200 hover:border-amber-300/50"
             >
               <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Special Modes Strip */}
+        <div className="grid grid-cols-1 gap-2 border-b border-white/10 bg-slate-950/60 px-4 py-2.5 sm:grid-cols-2 sm:px-5">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-sky-300/35 bg-sky-950/35 px-3.5 py-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-sky-200">
+                <TowerControl className="h-4 w-4 text-sky-300" />
+                无尽星象塔
+                <span className="text-[10px] font-medium text-sky-300/90 tabular-nums">
+                  最高第 {save.bestTowerFloor ?? 0} 层
+                </span>
+              </div>
+              <p className="truncate text-[10px] text-slate-400">
+                每 5 层首领试炼 · 必掉强化卷/洗练石与魂核机会
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {(save.bestTowerFloor ?? 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onEnterTower((save.bestTowerFloor ?? 0) + 1)}
+                  className="h-8 rounded-lg bg-sky-400 px-2.5 text-[11px] font-bold text-slate-950 hover:bg-sky-300"
+                >
+                  续攀F{(save.bestTowerFloor ?? 0) + 1}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onEnterTower(1)}
+                className="h-8 rounded-lg border border-sky-300/40 bg-slate-900 px-2.5 text-[11px] font-semibold text-sky-100 hover:bg-sky-900/50"
+              >
+                第1层
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-300/35 bg-emerald-950/35 px-3.5 py-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-200">
+                <Cloud className="h-4 w-4 text-emerald-300" />
+                云端跳跳乐秘境
+                <span className="text-[10px] font-medium text-emerald-300/90 tabular-nums">
+                  已登顶 {save.jumpQuestsCleared ?? 0} 次
+                </span>
+              </div>
+              <p className="truncate text-[10px] text-slate-400">
+                45秒机关跑酷 · 登顶奖强化卷+3、洗练石+2、220金
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onEnterJumpQuest}
+              className="h-8 shrink-0 rounded-lg bg-emerald-400 px-3 text-[11px] font-bold text-slate-950 hover:bg-emerald-300"
+            >
+              出发
             </button>
           </div>
         </div>

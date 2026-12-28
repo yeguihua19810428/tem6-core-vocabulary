@@ -28,6 +28,16 @@ import {
   JOBS,
   POTIONS,
 } from '../../game/data';
+import {
+  BOSS_RELICS,
+  getPetEvoCost,
+  getPetEvoTitle,
+  getPetSkill,
+  getStarCoinCost,
+  getStarSuccessRate,
+  MAX_PET_LEVEL,
+  MAX_STAR_LEVEL,
+} from '../../game/systems';
 import type { EquipmentItem, GameSave, GearSlot, JobId } from '../../game/types';
 
 export type InventoryTab = 'gear' | 'skills' | 'class' | 'save';
@@ -37,9 +47,13 @@ interface InventoryModalProps {
   initialTab?: InventoryTab;
   onClose: () => void;
   onEquipGear: (gearId: string) => boolean;
+  onEnhanceGear: (gearId: string) => { ok: boolean; success: boolean; message: string; newStar: number };
+  onReforgeGear: (gearId: string) => { ok: boolean; label: string };
+  onEquipBossRelic: (relicId: string | null) => boolean;
   onSwitchJob: (jobId: JobId) => void;
   onAdvanceJob: () => boolean;
   onSelectOrUnlockPet: (petId: string) => boolean;
+  onEvolvePet: (petId: string) => boolean;
   onUpgradeSkill: (skillId: string) => boolean;
   onUpgradePassive: (passiveId: string) => boolean;
   onResetSkillPoints: () => void;
@@ -78,9 +92,13 @@ export function InventoryModal({
   initialTab = 'gear',
   onClose,
   onEquipGear,
+  onEnhanceGear,
+  onReforgeGear,
+  onEquipBossRelic,
   onSwitchJob,
   onAdvanceJob,
   onSelectOrUnlockPet,
+  onEvolvePet,
   onUpgradeSkill,
   onUpgradePassive,
   onResetSkillPoints,
@@ -316,44 +334,179 @@ export function InventoryModal({
                 </div>
               </div>
 
-              {/* Equipped 3 Slots */}
+              {/* Equipped 3 Slots + Star Force / Reforge */}
               <div>
-                <h3 className="mb-2.5 text-sm font-semibold text-amber-100/90">当前装备</h3>
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-amber-100/90">
+                    当前装备 · 星之力强化与词缀洗练
+                  </h3>
+                  <div className="flex items-center gap-3 text-xs tabular-nums">
+                    <span className="text-sky-300">星辉强化卷：{save.starScrolls ?? 0}</span>
+                    <span className="text-purple-300">洗练星石：{save.reforgeStones ?? 0}</span>
+                  </div>
+                </div>
+
+                {stats.activeSetName && (
+                  <div className="mb-3 rounded-xl border border-amber-300/35 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-100">
+                    <span className="font-bold">✨ 套装共鸣「{stats.activeSetName}」</span>
+                    <span className="ml-2 text-amber-200/90">{stats.activeSetSummary}</span>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   {(['weapon', 'armor', 'charm'] as GearSlot[]).map((slot) => {
                     const equippedItem = getEquipmentById(save.equipped[slot]);
+                    const star = equippedItem ? (save.gearEnhancements?.[equippedItem.id] ?? 0) : 0;
+                    const pity = equippedItem ? (save.starPity?.[equippedItem.id] ?? 0) : 0;
+                    const affix = equippedItem ? save.gearAffixes?.[equippedItem.id] : undefined;
+                    const ratePct = Math.round(getStarSuccessRate(star, pity) * 100);
+                    const starCost = getStarCoinCost(star);
+                    const canEnhance =
+                      Boolean(equippedItem) &&
+                      star < MAX_STAR_LEVEL &&
+                      (save.starScrolls ?? 0) >= 1 &&
+                      save.coins >= starCost;
+                    const canReforge = Boolean(equippedItem) && (save.reforgeStones ?? 0) >= 1;
                     return (
                       <div
                         key={slot}
-                        className="rounded-xl border border-amber-200/20 bg-slate-950/50 p-3.5"
+                        className="flex flex-col justify-between gap-2.5 rounded-xl border border-amber-200/20 bg-slate-950/50 p-3.5"
                       >
-                        <div className="flex items-center justify-between text-xs text-slate-400">
-                          <span>{SLOT_LABELS[slot]}</span>
-                          {equippedItem && (
-                            <span className="tabular-nums text-amber-300/90">
-                              T{equippedItem.tier}
-                            </span>
+                        <div>
+                          <div className="flex items-center justify-between text-xs text-slate-400">
+                            <span>{SLOT_LABELS[slot]}</span>
+                            {equippedItem && (
+                              <span className="tabular-nums text-amber-300/90">
+                                T{equippedItem.tier} {star > 0 ? `· +${star}★` : ''}
+                              </span>
+                            )}
+                          </div>
+                          {equippedItem ? (
+                            <>
+                              <div className="mt-1.5 flex items-center gap-2">
+                                <span
+                                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                  style={{ backgroundColor: equippedItem.color }}
+                                />
+                                <span className="truncate font-semibold text-slate-100">
+                                  {equippedItem.name}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-xs text-amber-200/85 tabular-nums">
+                                {renderStatChips(equippedItem)}
+                              </p>
+                              <div className="mt-1.5 text-[11px]">
+                                {affix ? (
+                                  <span className="font-medium" style={{ color: affix.color }}>
+                                    词缀：{affix.label}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-500">尚未洗练词缀</span>
+                                )}
+                              </div>
+                            </>
+                          ) : (
+                            <div className="mt-2 text-xs text-slate-500">未装备</div>
                           )}
                         </div>
-                        {equippedItem ? (
-                          <>
-                            <div className="mt-1.5 flex items-center gap-2">
-                              <span
-                                className="h-2.5 w-2.5 shrink-0 rounded-full"
-                                style={{ backgroundColor: equippedItem.color }}
-                              />
-                              <span className="truncate font-semibold text-slate-100">
-                                {equippedItem.name}
-                              </span>
-                            </div>
-                            <p className="mt-1 text-xs text-amber-200/85 tabular-nums">
-                              {renderStatChips(equippedItem)}
-                            </p>
-                          </>
-                        ) : (
-                          <div className="mt-2 text-xs text-slate-500">未装备</div>
+
+                        {equippedItem && (
+                          <div className="space-y-1.5 border-t border-white/10 pt-2">
+                            <button
+                              type="button"
+                              disabled={!canEnhance}
+                              onClick={() => {
+                                const res = onEnhanceGear(equippedItem.id);
+                                showFeedback(res.ok && res.success ? 'ok' : 'err', res.message);
+                              }}
+                              className={`h-8 w-full rounded-lg text-[11px] font-bold transition ${
+                                star >= MAX_STAR_LEVEL
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : canEnhance
+                                    ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                                    : 'cursor-not-allowed bg-slate-800 text-slate-500'
+                              }`}
+                            >
+                              {star >= MAX_STAR_LEVEL
+                                ? '已满级 +10★'
+                                : `强化 (${ratePct}% · ${starCost}金)`}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!canReforge}
+                              onClick={() => {
+                                const res = onReforgeGear(equippedItem.id);
+                                showFeedback(res.ok ? 'ok' : 'err', res.label);
+                              }}
+                              className={`h-7 w-full rounded-lg border text-[11px] font-semibold transition ${
+                                canReforge
+                                  ? 'border-purple-300/45 bg-purple-500/20 text-purple-100 hover:bg-purple-500/35'
+                                  : 'cursor-not-allowed border-slate-800 bg-slate-900 text-slate-500'
+                              }`}
+                            >
+                              洗练词缀（1石）
+                            </button>
+                          </div>
                         )}
                       </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Boss Soul Relics */}
+              <div>
+                <div className="mb-2.5 flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-amber-100/90">
+                    首领魂核（{save.unlockedBossRelics?.length ?? 0}/{BOSS_RELICS.length}）
+                  </h3>
+                  {save.activeBossRelicId && (
+                    <button
+                      type="button"
+                      onClick={() => onEquipBossRelic(null)}
+                      className="text-[11px] text-slate-400 hover:text-amber-200"
+                    >
+                      卸下当前魂核
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                  {BOSS_RELICS.map((relic) => {
+                    const unlocked = save.unlockedBossRelics?.includes(relic.id) ?? false;
+                    const active = save.activeBossRelicId === relic.id;
+                    return (
+                      <button
+                        key={relic.id}
+                        type="button"
+                        disabled={!unlocked}
+                        onClick={() => {
+                          onEquipBossRelic(active ? null : relic.id);
+                          showFeedback('ok', active ? '已卸下魂核' : `已嵌合「${relic.name}」`);
+                        }}
+                        title={`${relic.name}（${relic.sourceBoss}）：${relic.desc}`}
+                        className={`flex flex-col items-start gap-1 rounded-xl border p-2.5 text-left transition ${
+                          active
+                            ? 'border-amber-300 bg-amber-500/20'
+                            : unlocked
+                              ? 'border-white/15 bg-slate-950/60 hover:border-amber-300/60'
+                              : 'cursor-not-allowed border-slate-800/80 bg-slate-950/35 opacity-55'
+                        }`}
+                      >
+                        <div className="flex w-full items-center justify-between">
+                          <span
+                            className="h-3 w-3 rounded-full"
+                            style={{ backgroundColor: unlocked ? relic.color : '#475569' }}
+                          />
+                          {!unlocked && <Lock className="h-3 w-3 text-slate-500" />}
+                          {active && <Check className="h-3.5 w-3.5 text-amber-300" />}
+                        </div>
+                        <div className="truncate text-[11px] font-bold text-slate-100">
+                          {relic.name}
+                        </div>
+                        <div className="line-clamp-2 text-[9px] text-slate-400">
+                          {relic.effectTag}
+                        </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -741,7 +894,11 @@ export function InventoryModal({
                     const unlocked = save.unlockedPetIds.includes(pet.id);
                     const active = save.activePetId === pet.id;
                     const bonus = getPetBonus(pet.id);
+                    const petLv = save.petLevels?.[pet.id] ?? 1;
+                    const evoCost = getPetEvoCost(petLv);
+                    const petSkill = getPetSkill(pet.id);
                     const canAfford = save.coins >= pet.unlockCostCoins;
+                    const canEvolve = unlocked && petLv < MAX_PET_LEVEL && save.coins >= evoCost;
                     return (
                       <div
                         key={pet.id}
@@ -759,31 +916,62 @@ export function InventoryModal({
                                 style={{ backgroundColor: pet.primaryColor }}
                               />
                               <span className="font-bold text-slate-100">{pet.name}</span>
-                              <span className="text-xs text-slate-400">{pet.species}</span>
+                              {unlocked && (
+                                <span className="rounded bg-amber-400/20 px-1 text-[10px] font-bold text-amber-300">
+                                  Lv.{petLv}
+                                </span>
+                              )}
                             </div>
                             {!unlocked && <Lock className="h-3.5 w-3.5 text-slate-500" />}
                             {active && <Check className="h-4 w-4 text-emerald-300" />}
                           </div>
-                          <p className="mt-1.5 text-xs text-amber-200/90">{bonus.label}</p>
-                          <p className="mt-1 text-xs text-slate-400">{pet.description}</p>
+                          {unlocked && (
+                            <p className="mt-1 text-[10px] text-sky-300">{getPetEvoTitle(petLv)}</p>
+                          )}
+                          <p className="mt-1 text-xs text-amber-200/90">{bonus.label}</p>
+                          <p className="mt-1 text-[11px] text-slate-300">
+                            主动技(G)：<span className="font-semibold" style={{ color: petSkill.color }}>{petSkill.name}</span> · {petSkill.desc}
+                          </p>
                         </div>
 
-                        <button
-                          type="button"
-                          disabled={active || (!unlocked && !canAfford)}
-                          onClick={() => handlePetAction(pet.id)}
-                          className={`mt-3 h-10 w-full whitespace-nowrap rounded-lg px-3 text-xs font-semibold tabular-nums transition ${
-                            active
-                              ? 'bg-emerald-500/20 text-emerald-200'
-                              : unlocked
-                                ? 'bg-slate-800 text-slate-100 hover:bg-amber-400 hover:text-slate-950'
-                                : canAfford
-                                  ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
-                                  : 'cursor-not-allowed bg-slate-800 text-slate-500'
-                          }`}
-                        >
-                          {active ? '同行中' : unlocked ? '设为同行' : `解锁 · ${pet.unlockCostCoins} 金币`}
-                        </button>
+                        <div className="mt-3 flex flex-col gap-1.5">
+                          <button
+                            type="button"
+                            disabled={active || (!unlocked && !canAfford)}
+                            onClick={() => handlePetAction(pet.id)}
+                            className={`h-9 w-full whitespace-nowrap rounded-lg px-3 text-xs font-semibold tabular-nums transition ${
+                              active
+                                ? 'bg-emerald-500/20 text-emerald-200'
+                                : unlocked
+                                  ? 'bg-slate-800 text-slate-100 hover:bg-amber-400 hover:text-slate-950'
+                                  : canAfford
+                                    ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                                    : 'cursor-not-allowed bg-slate-800 text-slate-500'
+                            }`}
+                          >
+                            {active ? '同行中' : unlocked ? '设为同行' : `解锁 · ${pet.unlockCostCoins} 金币`}
+                          </button>
+                          {unlocked && (
+                            <button
+                              type="button"
+                              disabled={!canEvolve}
+                              onClick={() => {
+                                if (onEvolvePet(pet.id)) {
+                                  showFeedback('ok', `「${pet.name}」进化至 Lv.${petLv + 1}！`);
+                                }
+                              }}
+                              className={`h-8 w-full rounded-lg text-[11px] font-bold transition ${
+                                petLv >= MAX_PET_LEVEL
+                                  ? 'bg-amber-500/15 text-amber-300'
+                                  : canEvolve
+                                    ? 'bg-sky-400 text-slate-950 hover:bg-sky-300'
+                                    : 'cursor-not-allowed bg-slate-800/80 text-slate-500'
+                              }`}
+                            >
+                              {petLv >= MAX_PET_LEVEL ? '已觉醒满阶' : `喂养进化 · ${evoCost} 金币`}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}

@@ -8,8 +8,96 @@ export type JobTier = 1 | 2 | 3;
 export type GearSlot = 'weapon' | 'armor' | 'charm';
 export type PotionId = 'hp-sm' | 'hp-md' | 'hp-lg' | 'mp-sm' | 'elixir';
 
-export type BiomeId = 'town' | 'bonus' | ContinentId;
+export type BiomeId = 'town' | 'bonus' | 'jump' | 'tower' | ContinentId;
 export type NpcModalType = 'shop' | 'mentor' | 'codex' | null;
+
+export type AffixId = 'atk' | 'crit' | 'critDmg' | 'bossDmg' | 'speed' | 'lifesteal' | 'coin' | 'resonance' | 'mpRegen' | 'hp';
+export type EliteAffix = 'swift' | 'armored' | 'vampiric' | 'storm' | 'rich';
+
+export interface GearAffix {
+  id: AffixId;
+  rarity: 'common' | 'rare' | 'epic' | 'legend';
+  label: string;
+  value: number;
+  color: string;
+}
+
+export interface BossRelicDef {
+  id: string;
+  continentId: ContinentId;
+  name: string;
+  sourceBoss: string;
+  color: string;
+  desc: string;
+  effectTag: string;
+}
+
+export interface PetSkillDef {
+  id: string;
+  name: string;
+  cooldown: number;
+  desc: string;
+  color: string;
+}
+
+export interface BouncePad {
+  id: string;
+  x: number;
+  y: number; // ground/platform foot y
+  w: number;
+  power: number;
+  bounceAnim: number;
+}
+
+export interface WindZone {
+  id: string;
+  x: number;
+  y: number; // top y
+  w: number;
+  h: number;
+  lift: number;
+}
+
+export interface DailyQuestDef {
+  id: string;
+  title: string;
+  desc: string;
+  metric: 'kills' | 'resonance' | 'elites' | 'combo' | 'bosses' | 'bonus' | 'tower';
+  target: number;
+  rewardCoins: number;
+  rewardScrolls: number;
+  rewardStones: number;
+  rewardExp: number;
+}
+
+export interface DailyQuestState {
+  dateKey: string;
+  questIds: string[];
+  progress: Record<DailyQuestDef['metric'], number>;
+  claimedIds: string[];
+}
+
+export interface MonsterCodexEntry {
+  id: string;
+  name: string;
+  biomeName: string;
+  color: string;
+  isBoss: boolean;
+  thresholds: [number, number, number];
+  bonusLabel: string;
+}
+
+export interface AchievementDef {
+  id: string;
+  title: string;
+  desc: string;
+  color: string;
+  rewardCoins: number;
+  rewardScrolls: number;
+  rewardStones: number;
+  statBonusLabel: string;
+  check: (save: GameSave) => { cur: number; target: number };
+}
 
 export interface SkillDef {
   key: 'X' | 'C' | 'V';
@@ -140,6 +228,14 @@ export interface Platform {
   h: number;
   oneWay: boolean;
   style?: 'ground' | 'float' | 'bridge' | 'ledge';
+  baseX?: number;
+  baseY?: number;
+  moveAxis?: 'x' | 'y';
+  moveRange?: number;
+  moveSpeed?: number;
+  movePhase?: number;
+  dx?: number;
+  dy?: number;
 }
 
 export interface Ladder {
@@ -156,7 +252,7 @@ export interface Portal {
   y: number; // foot y
   label: string;
   sublabel?: string;
-  target: 'town' | 'world-map' | 'next-stage' | 'prev-stage' | 'bonus-room' | 'bonus-exit';
+  target: 'town' | 'world-map' | 'next-stage' | 'prev-stage' | 'bonus-room' | 'bonus-exit' | 'jump-quest' | 'jump-finish' | 'tower';
   stageId?: string;
   color: string;
 }
@@ -194,10 +290,15 @@ export interface MapDef {
   isTown: boolean;
   isBossStage: boolean;
   isBonusRoom?: boolean;
+  isJumpQuest?: boolean;
+  isTowerFloor?: boolean;
+  towerFloor?: number;
   spawnX: number;
   spawnY: number;
   platforms: Platform[];
   ladders: Ladder[];
+  bouncePads?: BouncePad[];
+  windZones?: WindZone[];
   portals: Portal[];
   npcs: NpcEntity[];
   props: PropDecor[];
@@ -230,6 +331,8 @@ export interface PlayerState {
   skillCooldowns: Record<'X' | 'C' | 'V', number>;
   dashCooldown: number;
   dashTimer: number;
+  dashCritReady: boolean;
+  petSkillCooldown: number;
   critBuffTimer: number;
   feverTimer: number;
   shieldBuffTimer: number;
@@ -266,6 +369,9 @@ export interface MonsterEntity {
   isBoss: boolean;
   isGolden?: boolean;
   isChest?: boolean;
+  eliteAffix?: EliteAffix;
+  stormTimer?: number;
+  isBountyWord?: boolean;
 }
 
 export interface BossTelegraph {
@@ -434,6 +540,21 @@ export interface GameSave {
   totalKills: number;
   totalResonanceHits: number;
   bonusRoomsCleared: number;
+  jumpQuestsCleared: number;
+  elitesDefeated: number;
+  bestWordStreak: number;
+  bestTowerFloor: number;
+  starScrolls: number;
+  reforgeStones: number;
+  gearEnhancements: Record<string, number>;
+  starPity: Record<string, number>;
+  gearAffixes: Record<string, GearAffix>;
+  unlockedBossRelics: string[];
+  activeBossRelicId: string | null;
+  petLevels: Record<string, number>;
+  monsterKills: Record<string, number>;
+  claimedAchievements: string[];
+  dailyState: DailyQuestState;
   skillLevels: Record<string, number>;
   passiveLevels: Record<string, number>;
   audio: {
@@ -452,6 +573,7 @@ export interface ComputedStats {
   critDamageMul: number;
   moveSpeed: number;
   mpRegenBonus: number;
+  hpRegenBonus: number;
   skillCdMul: number;
   dashCdMul: number;
   bossDmgMul: number;
@@ -459,10 +581,17 @@ export interface ComputedStats {
   lifestealOnCrit: number;
   extraPierce: number;
   resonanceBonusMul: number;
+  feverChargeMul: number;
   coinBonus: number;
   expBonus: number;
+  critSplash: boolean;
+  dashCritGuaranteed: boolean;
+  activeSetName: string | null;
+  activeSetSummary: string | null;
   petName: string;
   petBonusLabel: string;
+  petLevel: number;
+  weaponStar: number;
 }
 
 export interface StageSummary {
@@ -480,6 +609,11 @@ export interface StageSummary {
   leveledUp: boolean;
   canAdvanceJob: boolean;
   isFirstClear: boolean;
+  isTowerFloor?: boolean;
+  towerFloor?: number;
+  scrollsGained?: number;
+  stonesGained?: number;
+  relicDroppedName?: string | null;
 }
 
 export interface InputState {
@@ -493,6 +627,7 @@ export interface InputState {
   skillC: boolean;
   skillV: boolean;
   dash: boolean;
+  petSkill: boolean;
 }
 
 export interface HudSnapshot {
@@ -504,8 +639,14 @@ export interface HudSnapshot {
   isTown: boolean;
   isBossStage: boolean;
   isBonusRoom: boolean;
+  isJumpQuest: boolean;
+  isTowerFloor: boolean;
+  towerFloor: number;
   bonusTimeLeft: number;
   bonusPortalHint: boolean;
+  wordStreak: number;
+  wordStreakTierLabel: string | null;
+  claimableCount: number;
   stageProgress: {
     kills: number;
     goal: number;
@@ -528,6 +669,8 @@ export interface HudSnapshot {
     exp: number;
     expNext: number;
     coins: number;
+    starScrolls: number;
+    reforgeStones: number;
     fever: number;
     feverActive: boolean;
     feverTimeLeft: number;
@@ -537,6 +680,10 @@ export interface HudSnapshot {
     skillPoints: number;
     dashCooldown: number;
     dashMaxCooldown: number;
+    petSkillCooldown: number;
+    petSkillMaxCooldown: number;
+    petSkillName: string;
+    petSkillColor: string;
     skillCooldowns: Record<'X' | 'C' | 'V', number>;
   };
   boss: {

@@ -1,5 +1,6 @@
 import type { MistakeRecord, VocabItem } from '../types';
-import type { GameSave, JobId, PotionId, WordMasteryEntry } from './types';
+import { createDailyState, getTodayKey, MAX_PET_LEVEL, MAX_STAR_LEVEL } from './systems';
+import type { GameSave, GearAffix, JobId, PotionId, WordMasteryEntry } from './types';
 
 const STORAGE_KEY = 'star_island_maple_cet6_save_v1';
 
@@ -51,6 +52,21 @@ export function createDefaultSave(job: JobId = 'warrior'): GameSave {
     totalKills: 0,
     totalResonanceHits: 0,
     bonusRoomsCleared: 0,
+    jumpQuestsCleared: 0,
+    elitesDefeated: 0,
+    bestWordStreak: 0,
+    bestTowerFloor: 0,
+    starScrolls: 3, // Gift 3 scrolls so players can test star-force right away!
+    reforgeStones: 2,
+    gearEnhancements: {},
+    starPity: {},
+    gearAffixes: {},
+    unlockedBossRelics: [],
+    activeBossRelicId: null,
+    petLevels: { 'pet-squirrel': 1 },
+    monsterKills: {},
+    claimedAchievements: [],
+    dailyState: createDailyState(getTodayKey()),
     skillLevels: {},
     passiveLevels: {},
     audio: {
@@ -146,6 +162,93 @@ function sanitizeSave(raw: unknown): GameSave {
       typeof obj.bonusRoomsCleared === 'number' && Number.isFinite(obj.bonusRoomsCleared)
         ? Math.max(0, Math.floor(obj.bonusRoomsCleared))
         : 0,
+    jumpQuestsCleared:
+      typeof obj.jumpQuestsCleared === 'number' && Number.isFinite(obj.jumpQuestsCleared)
+        ? Math.max(0, Math.floor(obj.jumpQuestsCleared))
+        : 0,
+    elitesDefeated:
+      typeof obj.elitesDefeated === 'number' && Number.isFinite(obj.elitesDefeated)
+        ? Math.max(0, Math.floor(obj.elitesDefeated))
+        : 0,
+    bestWordStreak:
+      typeof obj.bestWordStreak === 'number' && Number.isFinite(obj.bestWordStreak)
+        ? Math.max(0, Math.floor(obj.bestWordStreak))
+        : 0,
+    bestTowerFloor:
+      typeof obj.bestTowerFloor === 'number' && Number.isFinite(obj.bestTowerFloor)
+        ? Math.max(0, Math.floor(obj.bestTowerFloor))
+        : 0,
+    starScrolls:
+      typeof obj.starScrolls === 'number' && Number.isFinite(obj.starScrolls)
+        ? Math.max(0, Math.floor(obj.starScrolls))
+        : base.starScrolls,
+    reforgeStones:
+      typeof obj.reforgeStones === 'number' && Number.isFinite(obj.reforgeStones)
+        ? Math.max(0, Math.floor(obj.reforgeStones))
+        : base.reforgeStones,
+    gearEnhancements:
+      obj.gearEnhancements && typeof obj.gearEnhancements === 'object'
+        ? Object.fromEntries(
+            Object.entries(obj.gearEnhancements)
+              .filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
+              .map(([k, v]) => [k, Math.max(0, Math.min(MAX_STAR_LEVEL, Math.floor(v)))]),
+          )
+        : {},
+    starPity:
+      obj.starPity && typeof obj.starPity === 'object'
+        ? Object.fromEntries(
+            Object.entries(obj.starPity)
+              .filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
+              .map(([k, v]) => [k, Math.max(0, Math.min(10, Math.floor(v)))]),
+          )
+        : {},
+    gearAffixes:
+      obj.gearAffixes && typeof obj.gearAffixes === 'object'
+        ? (obj.gearAffixes as Record<string, GearAffix>)
+        : {},
+    unlockedBossRelics: Array.isArray(obj.unlockedBossRelics)
+      ? Array.from(new Set(obj.unlockedBossRelics.filter((r): r is string => typeof r === 'string' && r.length > 0)))
+      : [],
+    activeBossRelicId:
+      typeof obj.activeBossRelicId === 'string' && Array.isArray(obj.unlockedBossRelics) && obj.unlockedBossRelics.includes(obj.activeBossRelicId)
+        ? obj.activeBossRelicId
+        : null,
+    petLevels:
+      obj.petLevels && typeof obj.petLevels === 'object'
+        ? Object.fromEntries(
+            Object.entries(obj.petLevels)
+              .filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
+              .map(([k, v]) => [k, Math.max(1, Math.min(MAX_PET_LEVEL, Math.floor(v)))]),
+          )
+        : { 'pet-squirrel': 1 },
+    monsterKills:
+      obj.monsterKills && typeof obj.monsterKills === 'object'
+        ? Object.fromEntries(
+            Object.entries(obj.monsterKills)
+              .filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
+              .map(([k, v]) => [k, Math.max(0, Math.floor(v))]),
+          )
+        : {},
+    claimedAchievements: Array.isArray(obj.claimedAchievements)
+      ? Array.from(new Set(obj.claimedAchievements.filter((a): a is string => typeof a === 'string' && a.length > 0)))
+      : [],
+    dailyState:
+      obj.dailyState && obj.dailyState.dateKey === getTodayKey() && Array.isArray(obj.dailyState.questIds)
+        ? {
+            dateKey: obj.dailyState.dateKey,
+            questIds: obj.dailyState.questIds,
+            progress: {
+              kills: obj.dailyState.progress?.kills ?? 0,
+              resonance: obj.dailyState.progress?.resonance ?? 0,
+              elites: obj.dailyState.progress?.elites ?? 0,
+              combo: obj.dailyState.progress?.combo ?? 0,
+              bosses: obj.dailyState.progress?.bosses ?? 0,
+              bonus: obj.dailyState.progress?.bonus ?? 0,
+              tower: obj.dailyState.progress?.tower ?? 0,
+            },
+            claimedIds: Array.isArray(obj.dailyState.claimedIds) ? obj.dailyState.claimedIds : [],
+          }
+        : createDailyState(getTodayKey()),
     skillLevels:
       obj.skillLevels && typeof obj.skillLevels === 'object'
         ? Object.fromEntries(

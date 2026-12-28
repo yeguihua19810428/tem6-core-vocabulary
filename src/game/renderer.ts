@@ -2,6 +2,8 @@ import type {
   BiomeTheme,
   BossShieldState,
   BossTelegraph,
+  BouncePad,
+  EliteAffix,
   FloatingText,
   JobDef,
   JobTier,
@@ -16,6 +18,7 @@ import type {
   Projectile,
   PropDecor,
   SlashEffect,
+  WindZone,
 } from './types';
 
 export interface AmbientMote {
@@ -36,6 +39,7 @@ export interface PetVisualState {
   accentColor: string;
   name: string;
   kind: string;
+  level: number;
   hopPhase: number;
 }
 
@@ -65,6 +69,7 @@ export interface RenderContextData {
   nearbyNpc: NpcEntity | null;
   nearbyPortal: Portal | null;
   targetMonsterId: number | null;
+  weaponStar?: number;
 }
 
 function roundRect(
@@ -152,10 +157,24 @@ export function renderGameWorld(d: RenderContextData): void {
     drawProp(ctx, prop, time, biome);
   }
 
+  // Rising wind zones
+  if (map.windZones?.length) {
+    for (const wz of map.windZones) {
+      drawWindZone(ctx, wz, time);
+    }
+  }
+
   // Platforms
   for (const plat of map.platforms) {
     if (plat.x + plat.w < camX - 80 || plat.x > camX + viewW + 80) continue;
     drawPlatform(ctx, plat, biome);
+  }
+
+  // Bouncy mushrooms
+  if (map.bouncePads?.length) {
+    for (const bp of map.bouncePads) {
+      drawBouncePad(ctx, bp);
+    }
   }
 
   // Ladders & ropes
@@ -214,7 +233,7 @@ export function renderGameWorld(d: RenderContextData): void {
   }
 
   // Player
-  drawPlayer(ctx, d.player, d.job, d.jobTier, time);
+  drawPlayer(ctx, d.player, d.job, d.jobTier, time, d.weaponStar ?? 0);
 
   // Slashes & VFX
   for (const s of d.slashes) {
@@ -458,13 +477,81 @@ function drawPlatform(
   }
 
   // Top grass/stone lip
-  ctx.fillStyle = biome.platformCap;
+  ctx.fillStyle = plat.moveAxis ? '#38bdf8' : biome.platformCap;
   roundRect(ctx, x - 4, y, w + 8, 12, 6);
   ctx.fill();
 
   ctx.fillStyle = 'rgba(255,255,255,0.34)';
   roundRect(ctx, x + 6, y + 2, w - 12, 3, 2);
   ctx.fill();
+  if (plat.moveAxis) {
+    ctx.fillStyle = '#fef08a';
+    ctx.font = '700 10px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(plat.moveAxis === 'x' ? '⇄' : '⇅', x + w / 2, y + h - 3);
+  }
+}
+
+function drawBouncePad(ctx: CanvasRenderingContext2D, bp: BouncePad) {
+  const squash = bp.bounceAnim > 0 ? Math.sin(bp.bounceAnim * Math.PI * 3) * 0.25 : 0;
+  const sx = 1 + squash;
+  const sy = 1 - squash;
+  ctx.save();
+  ctx.translate(bp.x, bp.y);
+  ctx.scale(sx, sy);
+
+  // Stem
+  ctx.fillStyle = '#fef3c7';
+  ctx.strokeStyle = '#78350f';
+  ctx.lineWidth = 2;
+  roundRect(ctx, -12, -18, 24, 18, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  // Springy cap
+  ctx.fillStyle = '#fb7185';
+  ctx.beginPath();
+  ctx.ellipse(0, -20, bp.w * 0.5, 14, 0, Math.PI, Math.PI * 2);
+  ctx.lineTo(bp.w * 0.5, -16);
+  ctx.quadraticCurveTo(0, -10, -bp.w * 0.5, -16);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Spots
+  ctx.fillStyle = '#fef9c3';
+  ctx.beginPath();
+  ctx.arc(-14, -22, 4.5, 0, Math.PI * 2);
+  ctx.arc(0, -26, 5.5, 0, Math.PI * 2);
+  ctx.arc(15, -22, 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawWindZone(ctx: CanvasRenderingContext2D, wz: WindZone, time: number) {
+  ctx.save();
+  const grad = ctx.createLinearGradient(0, wz.y + wz.h, 0, wz.y);
+  grad.addColorStop(0, 'rgba(94,234,212,0.22)');
+  grad.addColorStop(0.7, 'rgba(186,230,253,0.14)');
+  grad.addColorStop(1, 'rgba(186,230,253,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(wz.x, wz.y, wz.w, wz.h);
+
+  ctx.strokeStyle = 'rgba(204,251,241,0.55)';
+  ctx.lineWidth = 2.5;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 6; i++) {
+    const lx = wz.x + 16 + ((i * 19) % Math.max(20, wz.w - 32));
+    const prog = ((time * 1.45 + i * 0.21) % 1);
+    const ly = wz.y + wz.h - prog * wz.h;
+    ctx.globalAlpha = Math.sin(prog * Math.PI) * 0.7;
+    ctx.beginPath();
+    ctx.moveTo(lx, ly);
+    ctx.lineTo(lx + Math.sin(time * 4 + i) * 4, ly - 32);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function drawLadder(
@@ -841,7 +928,8 @@ function drawPlayer(
   player: PlayerState,
   job: JobDef,
   jobTier: JobTier,
-  time: number
+  time: number,
+  weaponStar = 0
 ) {
   ctx.save();
   ctx.translate(player.x, player.y);
@@ -974,11 +1062,15 @@ function drawPlayer(
   ctx.ellipse(9, -43 + bob, 3, 1.8, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Weapon
+  // Weapon (+ star-force glow aura!)
   ctx.save();
   ctx.translate(10, -24 + bob);
   const atkRot = player.attackTimer > 0 ? -1.4 + swing * 2.5 : -0.25 + Math.sin(time * 3) * 0.06;
   ctx.rotate(atkRot);
+  if (weaponStar >= 5) {
+    ctx.shadowColor = weaponStar >= 10 ? '#fde047' : weaponStar >= 8 ? '#c084fc' : '#38bdf8';
+    ctx.shadowBlur = weaponStar >= 10 ? 18 : 11;
+  }
   drawJobWeapon(ctx, job, jobTier);
   ctx.restore();
 
@@ -1079,6 +1171,26 @@ function drawPet(ctx: CanvasRenderingContext2D, pet: PetVisualState, time: numbe
   ctx.arc(5, -12, 2, 0, Math.PI * 2);
   ctx.fill();
 
+  // Pet evolution aura & crown!
+  if (pet.level >= 2) {
+    ctx.strokeStyle = pet.level >= 3 ? '#fde047' : '#7dd3fc';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, -12, 16 + Math.sin(time * 6) * 2, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  if (pet.level >= 3) {
+    ctx.fillStyle = '#fde047';
+    ctx.beginPath();
+    ctx.moveTo(-6, -24);
+    ctx.lineTo(-3, -31);
+    ctx.lineTo(0, -26);
+    ctx.lineTo(3, -31);
+    ctx.lineTo(6, -24);
+    ctx.closePath();
+    ctx.fill();
+  }
+
   ctx.restore();
 }
 
@@ -1165,6 +1277,34 @@ function drawMonster(
     ctx.fill();
   }
 
+  // Crimson halo for Mistake Bounty word monster
+  if (mon.isBountyWord) {
+    const p = 1 + 0.14 * Math.sin(time * 8);
+    ctx.strokeStyle = '#fb7185';
+    ctx.lineWidth = 3.5;
+    ctx.setLineDash([7, 5]);
+    ctx.beginPath();
+    ctx.ellipse(0, -mon.h * 0.5, mon.w * 0.78 * p, mon.h * 0.74 * p, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Elite monster glowing ring
+  if (mon.eliteAffix) {
+    const eliteColor =
+      mon.eliteAffix === 'rich' ? '#facc15' :
+      mon.eliteAffix === 'storm' ? '#38bdf8' :
+      mon.eliteAffix === 'vampiric' ? '#f43f5e' :
+      mon.eliteAffix === 'swift' ? '#34d399' : '#c084fc';
+    const aura = ctx.createRadialGradient(0, -mon.h * 0.5, 4, 0, -mon.h * 0.5, mon.w * 0.9);
+    aura.addColorStop(0, eliteColor + '55');
+    aura.addColorStop(1, eliteColor + '00');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(0, -mon.h * 0.5, mon.w * 0.9, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   // Shadow
   ctx.fillStyle = 'rgba(0,0,0,0.22)';
   ctx.beginPath();
@@ -1210,19 +1350,34 @@ function drawMonster(
   }
   ctx.restore();
 
-  // Overhead word tag (small & legible)
-  if (mon.wordText) {
+  // Overhead word / elite / bounty tag
+  const eliteLabels: Record<EliteAffix, string> = {
+    swift: '疾风',
+    armored: '铁甲',
+    vampiric: '嗜血',
+    storm: '雷环',
+    rich: '富豪',
+  };
+  const labelPrefix = mon.isBountyWord ? '悬赏·' : mon.eliteAffix ? `[${eliteLabels[mon.eliteAffix]}] ` : '';
+  const overhead = mon.wordText ? `${labelPrefix}${mon.wordText}` : mon.eliteAffix ? `[${eliteLabels[mon.eliteAffix]}] ${mon.archetype.name}` : '';
+  if (overhead) {
     const wy = -mon.h - (mon.isBoss ? 48 : 26);
     ctx.font = mon.isBoss
       ? '800 14px system-ui, sans-serif'
       : '700 12px system-ui, sans-serif';
-    const tw = ctx.measureText(mon.wordText).width + 14;
-    ctx.fillStyle = isTarget ? 'rgba(251,191,36,0.96)' : 'rgba(15,23,42,0.8)';
+    const tw = ctx.measureText(overhead).width + 14;
+    ctx.fillStyle = mon.isBountyWord
+      ? 'rgba(190,18,60,0.92)'
+      : isTarget
+        ? 'rgba(251,191,36,0.96)'
+        : mon.eliteAffix
+          ? 'rgba(88,28,135,0.9)'
+          : 'rgba(15,23,42,0.8)';
     roundRect(ctx, -tw / 2, wy - 14, tw, 20, 9);
     ctx.fill();
-    ctx.fillStyle = isTarget ? '#0f172a' : '#fef3c7';
+    ctx.fillStyle = isTarget && !mon.isBountyWord ? '#0f172a' : '#fef3c7';
     ctx.textAlign = 'center';
-    ctx.fillText(mon.wordText, 0, wy);
+    ctx.fillText(overhead, 0, wy);
   }
 
   // HP bar for damaged normal monsters
