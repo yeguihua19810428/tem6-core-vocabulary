@@ -25,6 +25,7 @@ import {
   buildPet3D,
   buildPortal3D,
   buildProp3D,
+  disposeObject3D,
   disposeSharedTextures,
   getSharedTextures,
   WORLD_UNIT,
@@ -106,6 +107,12 @@ export class Chibi3DRenderer {
   private barrelMeshes = new Map<number, THREE.Group>();
   private portalRefs: Array<{ ring: THREE.Mesh; core: THREE.Mesh }> = [];
   private npcGroups: THREE.Group[] = [];
+  private windRings: Array<{ mesh: THREE.Mesh; baseY: number; h: number; phase: number }> = [];
+  private telegraphGroup: THREE.Group;
+  private telegraphPool: THREE.Mesh[] = [];
+  private contextLost = false;
+  private boundCtxLost: (e: Event) => void;
+  private boundCtxRestored: () => void;
 
   private heroRig: ArticulatedHero3D | null = null;
   private petMesh: THREE.Group | null = null;
@@ -113,7 +120,7 @@ export class Chibi3DRenderer {
   private dropMeshes = new Map<number, THREE.Group>();
   private bombMeshes = new Map<number, THREE.Group>();
   private projMeshes = new Map<number, THREE.Object3D>();
-  private slashMeshes: THREE.Mesh[] = [];
+  private slashGroups: Array<{ group: THREE.Group; kind: string }> = [];
 
   private particleInst: THREE.InstancedMesh;
   private ambientInst: THREE.InstancedMesh;
@@ -152,6 +159,16 @@ export class Chibi3DRenderer {
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     this.renderer.domElement.style.display = 'block';
+    this.boundCtxLost = (e: Event) => {
+      e.preventDefault();
+      this.contextLost = true;
+    };
+    this.boundCtxRestored = () => {
+      this.contextLost = false;
+      this.builtMapId = '';
+    };
+    this.renderer.domElement.addEventListener('webglcontextlost', this.boundCtxLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.boundCtxRestored);
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -231,7 +248,8 @@ export class Chibi3DRenderer {
     this.actorGroup = new THREE.Group();
     this.fxGroup = new THREE.Group();
     this.shieldGroup = new THREE.Group();
-    this.scene.add(this.cloudsGroup, this.mapGroup, this.actorGroup, this.fxGroup, this.shieldGroup);
+    this.telegraphGroup = new THREE.Group();
+    this.scene.add(this.cloudsGroup, this.mapGroup, this.actorGroup, this.fxGroup, this.shieldGroup, this.telegraphGroup);
 
     // Shared InstancedMesh for burst particles (zero draw-call overhead)
     this.particleInst = new THREE.InstancedMesh(
@@ -308,6 +326,9 @@ export class Chibi3DRenderer {
   public projectToScreen(px: number, py: number, zOffset = 0): { x: number; y: number } {
     _projVec.set(this.wx(px), this.wy(py), zOffset);
     _projVec.project(this.camera);
+    if (_projVec.z < -1 || _projVec.z > 1) {
+      return { x: -9999, y: -9999 };
+    }
     return {
       x: (_projVec.x * 0.5 + 0.5) * this.viewW,
       y: (-_projVec.y * 0.5 + 0.5) * this.viewH,
@@ -318,15 +339,7 @@ export class Chibi3DRenderer {
     while (g.children.length > 0) {
       const child = g.children[0];
       g.remove(child);
-      child.traverse((o) => {
-        if ((o as THREE.Mesh).isMesh) {
-          const m = o as THREE.Mesh;
-          m.geometry?.dispose();
-          const mat = m.material;
-          if (Array.isArray(mat)) mat.forEach((mm) => mm.dispose());
-          else mat?.dispose();
-        }
-      });
+      disposeObject3D(child);
     }
   }
 
@@ -338,6 +351,28 @@ export class Chibi3DRenderer {
     this.barrelMeshes.clear();
     this.portalRefs = [];
     this.npcGroups = [];
+    this.windRings = [];
+    // Clear stale transient entity meshes on stage transition
+    for (const rig of this.monsterRigs.values()) {
+      this.actorGroup.remove(rig.root);
+      disposeObject3D(rig.root);
+    }
+    this.monsterRigs.clear();
+    for (const dm of this.dropMeshes.values()) {
+      this.fxGroup.remove(dm);
+      disposeObject3D(dm);
+    }
+    this.dropMeshes.clear();
+    for (const bm of this.bombMeshes.values()) {
+      this.fxGroup.remove(bm);
+      disposeObject3D(bm);
+    }
+    this.bombMeshes.clear();
+    for (const pm of this.projMeshes.values()) {
+      this.fxGroup.remove(pm);
+      disposeObject3D(pm);
+    }
+    this.projMeshes.clear();
     this.mapHeightPx = map.height;
 
     const tex = getSharedTextures(this.maxAniso);
@@ -369,6 +404,8 @@ export class Chibi3DRenderer {
         cg.add(puff);
       });
       cg.position.set(bx, by, bz);
+      cg.userData.baseX = bx;
+      cg.userData.baseY = by;
       this.cloudsGroup.add(cg);
     }
 
@@ -555,11 +592,44 @@ export class Chibi3DRenderer {
       this.npcGroups.push(ng);
     }
 
+    // 3D Wind Updraft Zones (Jump Quest!)
+    if (map.windZones) {
+      for (const wz of map.windZones) {
+        const w3 = wz.w * WORLD_UNIT;
+        const h3 = wz.h * WORLD_UNIT;
+        const cx = this.wx(wz.x + wz.w * 0.5);
+        const botY = this.wy(wz.y + wz.h);
+        const col = new THREE.Mesh(
+          new THREE.CylinderGeometry(w3 * 0.48, w3 * 0.52, h3, 14, 1, true),
+          new THREE.MeshBasicMaterial({
+            color: 0x5eead4,
+            transparent: true,
+            opacity: 0.14,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        col.position.set(cx, botY + h3 * 0.5, 0);
+        this.mapGroup.add(col);
+        for (let r = 0; r < 3; r++) {
+          const ring = new THREE.Mesh(
+            new THREE.TorusGeometry(w3 * 0.42, 0.04, 6, 18),
+            new THREE.MeshBasicMaterial({ color: 0xccfbf1, transparent: true, opacity: 0.65, depthWrite: false }),
+          );
+          ring.rotation.x = Math.PI / 2;
+          ring.position.set(cx, botY + (r / 3) * h3, 0);
+          this.mapGroup.add(ring);
+          this.windRings.push({ mesh: ring, baseY: botY, h: h3, phase: r / 3 });
+        }
+      }
+    }
+
     this.builtMapId = map.id;
     this.builtBiomeId = biome.id;
   }
 
   public render(d: Render3DInput): void {
+    if (this.contextLost) return;
     const {
       viewW, viewH, camX, camY, shakeX, shakeY, time, biome, map,
       player, job, pet, monsters, bossShield, projectiles, slashes,
@@ -577,7 +647,10 @@ export class Chibi3DRenderer {
     // Update hero rig if job changed
     const jobKey = job.id;
     if (this.builtJobKey !== jobKey || !this.heroRig) {
-      if (this.heroRig) this.actorGroup.remove(this.heroRig.root);
+      if (this.heroRig) {
+        this.actorGroup.remove(this.heroRig.root);
+        disposeObject3D(this.heroRig.root);
+      }
       this.heroRig = buildHero3D(job.id, job.primaryColor, job.secondaryColor, job.accentColor);
       this.actorGroup.add(this.heroRig.root);
       this.builtJobKey = jobKey;
@@ -586,7 +659,10 @@ export class Chibi3DRenderer {
     // Update pet mesh if changed
     const petKey = pet ? `${pet.kind}-${pet.primaryColor}` : 'none';
     if (this.builtPetKey !== petKey) {
-      if (this.petMesh) this.actorGroup.remove(this.petMesh);
+      if (this.petMesh) {
+        this.actorGroup.remove(this.petMesh);
+        disposeObject3D(this.petMesh);
+      }
       this.petMesh = pet ? buildPet3D(pet.primaryColor, pet.accentColor) : null;
       if (this.petMesh) this.actorGroup.add(this.petMesh);
       this.builtPetKey = petKey;
@@ -624,9 +700,16 @@ export class Chibi3DRenderer {
       p.core.scale.setScalar(sc);
     });
     this.cloudsGroup.children.forEach((c, i) => {
-      c.position.x += Math.sin(time * 0.15 + i) * 0.002;
-      c.position.y += Math.cos(time * 0.4 + i * 1.7) * 0.0012;
+      const bx = typeof c.userData.baseX === 'number' ? c.userData.baseX : c.position.x;
+      const by = typeof c.userData.baseY === 'number' ? c.userData.baseY : c.position.y;
+      c.position.x = bx + Math.sin(time * 0.22 + i * 1.3) * 1.1;
+      c.position.y = by + Math.cos(time * 0.45 + i * 1.7) * 0.28;
     });
+    for (const wr of this.windRings) {
+      const prog = (time * 1.1 + wr.phase) % 1;
+      wr.mesh.position.y = wr.baseY + prog * wr.h;
+      (wr.mesh.material as THREE.MeshBasicMaterial).opacity = Math.sin(prog * Math.PI) * 0.65;
+    }
     this.npcGroups.forEach((ng, i) => {
       ng.scale.y = 1 + Math.sin(time * 2.6 + i) * 0.035;
     });
@@ -756,10 +839,7 @@ export class Chibi3DRenderer {
     for (const [id, rig] of this.monsterRigs) {
       if (!aliveIds.has(id)) {
         this.actorGroup.remove(rig.root);
-        rig.root.traverse((o) => {
-          if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry?.dispose();
-        });
-        rig.materials.forEach((m) => m.dispose());
+        disposeObject3D(rig.root);
         this.monsterRigs.delete(id);
       }
     }
@@ -808,6 +888,40 @@ export class Chibi3DRenderer {
       this.shieldGroup.visible = false;
     }
 
+    // Boss Telegraphs (meteor / beam / wave danger zones!)
+    const telegraphs = bossShield?.telegraphs ?? [];
+    while (this.telegraphPool.length < telegraphs.length) {
+      const tMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.42, depthWrite: false }),
+      );
+      this.telegraphGroup.add(tMesh);
+      this.telegraphPool.push(tMesh);
+    }
+    this.telegraphPool.forEach((tMesh, idx) => {
+      const tg = telegraphs[idx];
+      if (!tg || tg.resolved) {
+        tMesh.visible = false;
+        return;
+      }
+      tMesh.visible = true;
+      const prog = Math.min(1, tg.elapsed / Math.max(0.05, tg.warnTime));
+      const flash = 0.25 + prog * 0.42 + (Math.sin(time * 24) > 0 ? 0.14 : 0);
+      const mat = tMesh.material as THREE.MeshBasicMaterial;
+      mat.color.set(tg.color || '#f43f5e');
+      mat.opacity = Math.min(0.75, flash);
+      if (tg.kind === 'meteor') {
+        tMesh.position.set(this.wx(tg.x), this.wy(tg.y - tg.h * 0.5), 0.15);
+        tMesh.scale.set(Math.max(0.6, tg.w * WORLD_UNIT), Math.max(2.5, tg.h * WORLD_UNIT), 1.4);
+      } else if (tg.kind === 'beam') {
+        tMesh.position.set(this.wx(tg.x + tg.w * 0.5), this.wy(tg.y), 0.15);
+        tMesh.scale.set(Math.max(0.8, tg.w * WORLD_UNIT), Math.max(0.45, tg.h * WORLD_UNIT), 0.9);
+      } else {
+        tMesh.position.set(this.wx(tg.x), this.wy(tg.y), 0.18);
+        tMesh.scale.set(Math.max(0.7, tg.w * WORLD_UNIT), Math.max(0.55, tg.h * WORLD_UNIT), 1.1);
+      }
+    });
+
     // Loot Drops
     const dropIds = new Set<number>();
     for (const drop of drops) {
@@ -825,6 +939,7 @@ export class Chibi3DRenderer {
     for (const [id, dm] of this.dropMeshes) {
       if (!dropIds.has(id)) {
         this.fxGroup.remove(dm);
+        disposeObject3D(dm);
         this.dropMeshes.delete(id);
       }
     }
@@ -847,6 +962,7 @@ export class Chibi3DRenderer {
     for (const [id, bm] of this.bombMeshes) {
       if (!bombIds.has(id)) {
         this.fxGroup.remove(bm);
+        disposeObject3D(bm);
         this.bombMeshes.delete(id);
       }
     }
@@ -893,34 +1009,76 @@ export class Chibi3DRenderer {
     for (const [id, pm] of this.projMeshes) {
       if (!projIds.has(id)) {
         this.fxGroup.remove(pm);
+        disposeObject3D(pm);
         this.projMeshes.delete(id);
       }
     }
 
-    // Transient 3D Slashes (reused pool)
-    while (this.slashMeshes.length < slashes.length) {
-      const mesh = new THREE.Mesh(
-        new THREE.TorusGeometry(1, 0.14, 6, 18, Math.PI * 0.95),
-        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthWrite: false }),
-      );
-      this.fxGroup.add(mesh);
-      this.slashMeshes.push(mesh);
+    // Transient 3D Slashes (distinct shapes per kind!)
+    while (this.slashGroups.length < slashes.length) {
+      const grp = new THREE.Group();
+      this.fxGroup.add(grp);
+      this.slashGroups.push({ group: grp, kind: '' });
     }
-    this.slashMeshes.forEach((mesh, idx) => {
+    this.slashGroups.forEach((slot, idx) => {
       const s = slashes[idx];
       if (!s) {
-        mesh.visible = false;
+        slot.group.visible = false;
         return;
       }
-      mesh.visible = true;
+      slot.group.visible = true;
+      if (slot.kind !== s.kind) {
+        this.clearGroup(slot.group);
+        if (s.kind === 'pillar') {
+          const beam = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.42, 0.52, 8.5, 14, 1, true),
+            new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false }),
+          );
+          beam.position.y = 3.8;
+          slot.group.add(beam);
+        } else if (s.kind === 'cross') {
+          for (const rz of [0.78, -0.78]) {
+            const blade = new THREE.Mesh(
+              new THREE.BoxGeometry(1.7, 0.16, 0.1),
+              new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: 0.9, depthWrite: false }),
+            );
+            blade.rotation.z = rz;
+            slot.group.add(blade);
+          }
+        } else if (s.kind === 'shockwave' || s.kind === 'burst') {
+          const ring = new THREE.Mesh(
+            new THREE.TorusGeometry(1, 0.12, 8, 28),
+            new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: 0.9, depthWrite: false }),
+          );
+          slot.group.add(ring);
+        } else {
+          const arc = new THREE.Mesh(
+            new THREE.TorusGeometry(1, 0.15, 6, 18, Math.PI * 0.95),
+            new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: 0.9, depthWrite: false }),
+          );
+          arc.rotation.z = -Math.PI * 0.45;
+          slot.group.add(arc);
+        }
+        slot.kind = s.kind;
+      }
       const ratio = Math.max(0, s.life / s.maxLife);
       const rad = Math.max(0.55, s.radius * WORLD_UNIT);
-      mesh.position.set(this.wx(s.x), this.wy(s.y), 0.4);
-      mesh.scale.set(rad * s.facing, s.kind === 'pillar' ? rad * 3.2 : rad, 1);
-      mesh.rotation.z = s.kind === 'pillar' ? Math.PI / 2 : -Math.PI * 0.45;
-      const sm = mesh.material as THREE.MeshBasicMaterial;
-      sm.color.set(s.color);
-      sm.opacity = ratio * 0.88;
+      slot.group.position.set(this.wx(s.x), this.wy(s.y), 0.42);
+      if (s.kind === 'pillar') {
+        slot.group.scale.set(rad * (0.55 + (1 - ratio) * 0.45), 1, rad * (0.55 + (1 - ratio) * 0.45));
+      } else if (s.kind === 'shockwave' || s.kind === 'burst') {
+        const exp = rad * (1.18 - ratio * 0.58);
+        slot.group.scale.set(exp, exp, 1);
+      } else {
+        slot.group.scale.set(rad * s.facing, rad, 1);
+      }
+      slot.group.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) {
+          const sm = (o as THREE.Mesh).material as THREE.MeshBasicMaterial;
+          sm.color.set(s.color);
+          sm.opacity = ratio * 0.88;
+        }
+      });
     });
 
     // Instanced Burst Particles
@@ -960,11 +1118,21 @@ export class Chibi3DRenderer {
   }
 
   public dispose(): void {
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.boundCtxLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.boundCtxRestored);
     this.clearGroup(this.mapGroup);
     this.clearGroup(this.cloudsGroup);
     this.clearGroup(this.actorGroup);
     this.clearGroup(this.fxGroup);
     this.clearGroup(this.shieldGroup);
+    this.clearGroup(this.telegraphGroup);
+    this.monsterRigs.clear();
+    this.dropMeshes.clear();
+    this.bombMeshes.clear();
+    this.projMeshes.clear();
+    this.slashGroups = [];
+    this.telegraphPool = [];
+    this.orbMeshes = [];
     this.particleInst.geometry.dispose();
     (this.particleInst.material as THREE.Material).dispose();
     this.ambientInst.geometry.dispose();

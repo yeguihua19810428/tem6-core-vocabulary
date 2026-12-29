@@ -125,6 +125,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <p className="max-w-xl text-sm text-slate-200/90 sm:text-base">
             穿梭星语村与七大大陆，自由跳跃、连击爆装、转职觉醒；战斗中顺手击破六级词魂，触发暴击狂热与 Boss 破盾。
           </p>
+          {!save.hasStarted && (
+            <p className="text-xs font-semibold text-emerald-300/95">
+              首次进入自动开启手把手新手引导 · 30 秒轻松上手（完成即送金币与强化卷）
+            </p>
+          )}
         </div>
 
         {/* 4 Job Cards */}

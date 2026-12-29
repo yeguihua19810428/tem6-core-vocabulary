@@ -93,6 +93,8 @@ import type {
   StageSummary,
   StyleRank,
   TrailSkinId,
+  TutorialHudState,
+  TutorialStepId,
   WordChallenge,
 } from './types';
 
@@ -272,6 +274,11 @@ export class MapleVocabEngine {
   private comboTimer = 0;
   private spawnRespawnTimer = 0;
   private summary: StageSummary | null = null;
+  private tutorialActive = false;
+  private tutorialStep: TutorialStepId = 'done';
+  private tutorialMoved = false;
+  private tutorialJumped = false;
+  private tutorialStartX = 0;
   private bonusPortalSpawned = false;
   private bonusRoomEntered = false;
   private bonusTimeLeft = 0;
@@ -405,6 +412,17 @@ export class MapleVocabEngine {
     this.persistNow();
     rpgAudio.playClick();
 
+    // Launch live interactive tutorial for first-time players
+    if (!this.save.tutorialDone) {
+      this.tutorialActive = true;
+      this.tutorialStep = 'move_jump';
+      this.tutorialMoved = false;
+      this.tutorialJumped = false;
+    } else {
+      this.tutorialActive = false;
+      this.tutorialStep = 'done';
+    }
+
     // Always launch into 星语村 on first entry or resume town/stage
     if (!this.save.lastMapId || this.save.lastMapId === 'town') {
       this.enterTown();
@@ -416,6 +434,123 @@ export class MapleVocabEngine {
         this.enterTown();
       }
     }
+    if (this.tutorialActive) {
+      this.tutorialStartX = this.player.x;
+      this.emitHud();
+    }
+  }
+
+  private getTutorialOrder(): Exclude<TutorialStepId, 'done'>[] {
+    return ['move_jump', 'enter_stage', 'attack', 'dash', 'kill', 'word'];
+  }
+
+  private setTutorialStep(next: TutorialStepId): void {
+    this.tutorialStep = next;
+    if (next === 'move_jump') {
+      this.tutorialMoved = false;
+      this.tutorialJumped = false;
+      this.tutorialStartX = this.player.x;
+    }
+    if (next === 'word') {
+      this.triggerTutorialWordChallenge();
+    }
+    this.emitHud();
+  }
+
+  private triggerTutorialWordChallenge(): void {
+    if (this.map.isTown || this.map.isJumpQuest || this.bossShield.active) return;
+    this.resonanceCharge = 100;
+    if (!this.activeChallenge) {
+      const ch = this.createWordChallenge(false);
+      if (ch) {
+        this.activeChallenge = ch;
+        rpgAudio.playClick();
+        this.showToast('⚡ 星落觉醒已就绪！按 1/2/3 或点击词意引爆全屏！', 'sky');
+      }
+    }
+  }
+
+  private completeTutorial(): void {
+    if (!this.tutorialActive && this.save.tutorialDone) return;
+    this.tutorialActive = false;
+    this.tutorialStep = 'done';
+    this.save.tutorialDone = true;
+    if (!this.save.tutorialRewardClaimed) {
+      this.save.tutorialRewardClaimed = true;
+      this.save.coins += 120;
+      this.save.starScrolls += 1;
+      rpgAudio.playLevelUp();
+      this.spawnBurst(this.player.x, this.player.y - 40, '#FDE047', 26, 'star');
+      this.spawnFloatText(this.player.x, this.player.y - 90, '毕业礼 +120金币 +1卷轴!', '#FEF08A', '#78350F', 20, true);
+      this.showToast('🎉 新手引导完成！赠送 +120 金币、+1 星辉强化卷！', 'gold');
+    } else {
+      this.showToast('🎉 已完成新手操作引导！', 'green');
+    }
+    this.saveDirty = true;
+    this.persistNow();
+    this.emitHud();
+  }
+
+  public restartTutorial(): void {
+    this.save.tutorialDone = false;
+    this.tutorialActive = true;
+    this.tutorialMoved = false;
+    this.tutorialJumped = false;
+    this.tutorialStartX = this.player.x;
+    this.tutorialStep = 'move_jump';
+    this.saveDirty = true;
+    this.persistNow();
+    this.showToast('已重新开启分步新手引导，跟着左上角提示操作即可！', 'sky');
+    this.emitHud();
+  }
+
+  public skipTutorial(): void {
+    this.tutorialActive = false;
+    this.tutorialStep = 'done';
+    this.save.tutorialDone = true;
+    this.saveDirty = true;
+    this.persistNow();
+    this.showToast('已跳过引导，随时可点右上角「教学」查看速查卡', 'sky');
+    this.emitHud();
+  }
+
+  public advanceTutorialStep(): void {
+    if (!this.tutorialActive) return;
+    const order = this.getTutorialOrder();
+    const idx = order.indexOf(this.tutorialStep as Exclude<TutorialStepId, 'done'>);
+    if (idx < 0 || idx >= order.length - 1) {
+      this.completeTutorial();
+      return;
+    }
+    let next = order[idx + 1];
+    if (next === 'enter_stage' && !this.map.isTown && !this.map.isJumpQuest) {
+      next = 'attack';
+    }
+    if (this.map.isTown && (next === 'attack' || next === 'dash' || next === 'kill' || next === 'word')) {
+      this.showToast('先进入第 1 关就可以体验战斗啦！', 'amber');
+      this.setTutorialStep('enter_stage');
+      return;
+    }
+    this.setTutorialStep(next);
+  }
+
+  public quickEnterFirstStage(): void {
+    const firstId = BUILTIN_UNIT_SUMMARIES[0]?.id ?? 'c1-s1';
+    void this.enterStage(firstId);
+  }
+
+  private getTutorialHudState(): TutorialHudState | null {
+    if (!this.tutorialActive || this.tutorialStep === 'done') return null;
+    const order = this.getTutorialOrder();
+    const idx = Math.max(0, order.indexOf(this.tutorialStep as Exclude<TutorialStepId, 'done'>));
+    return {
+      active: true,
+      step: this.tutorialStep,
+      index: idx + 1,
+      total: order.length,
+      moved: this.tutorialMoved,
+      jumped: this.tutorialJumped,
+    };
   }
 
   public enterTown(): void {
@@ -437,6 +572,12 @@ export class MapleVocabEngine {
     this.drops = [];
     this.floatingTexts = [];
     this.particles = [];
+    this.delayedBombs = [];
+    this.zoomScale = 1;
+    this.bossIntroTimer = 0;
+    this.bossIntroData = null;
+    this.ultBannerTimer = 0;
+    this.ultBannerData = null;
     this.resetBossShield();
     this.bonusPortalSpawned = false;
     this.bonusRoomEntered = false;
@@ -458,7 +599,7 @@ export class MapleVocabEngine {
     this.emitHud();
   }
 
-  public async enterStage(stageId: string): Promise<void> {
+  public async enterStage(stageId: string, opts?: { isDailyRun?: boolean; dailyTodayKey?: string }): Promise<void> {
     const seq = ++this.mapLoadSeq;
     rpgAudio.unlock();
     const summary = BUILTIN_UNIT_SUMMARIES.find((u) => u.id === stageId);
@@ -469,6 +610,10 @@ export class MapleVocabEngine {
     const unit = await loadUnitById(stageId);
     if (seq !== this.mapLoadSeq) return;
     this.map = generateStageMap(summary);
+    if (opts?.isDailyRun) {
+      this.map.isDailyRun = true;
+      this.map.name = `每日挑战 · ${this.map.name}`;
+    }
     this.save.lastMapId = stageId;
     this.stageWords = unit?.words ? [...unit.words].sort(() => Math.random() - 0.5) : [...this.globalFallbackWords];
     this.wordCursor = 0;
@@ -476,7 +621,7 @@ export class MapleVocabEngine {
     this.wordsMasteredObjs = [];
     this.activeChallenge = null;
     this.challengeCooldown = 1.6;
-    this.resonanceCharge = summary.stageNumber % 10 === 0 ? 45 : 28;
+    this.resonanceCharge = opts?.isDailyRun ? 50 : summary.stageNumber % 10 === 0 ? 45 : 28;
     this.dodgeCounters = 0;
     this.stageElapsed = 0;
     this.runBuffs = {};
@@ -528,14 +673,19 @@ export class MapleVocabEngine {
     this.centerCameraImmediate();
 
     this.screen = 'PLAYING';
+    if (this.tutorialActive && (this.tutorialStep === 'move_jump' || this.tutorialStep === 'enter_stage')) {
+      this.tutorialStep = 'attack';
+    }
     this.persistNow();
     rpgAudio.setBiomeBgm(this.map.biomeId);
     rpgAudio.playPortal();
     this.showToast(
-      this.map.isBossStage
-        ? `首领战：${this.map.name} · 跳跃挥斩符文球破盾！`
-        : `${this.map.name} · ↑+J挑飞 · ↓+J下砸 · 闪避取消后摇`,
-      this.map.isBossStage ? 'amber' : 'sky',
+      opts?.isDailyRun
+        ? `🔥 每日挑战（${opts.dailyTodayKey ?? getTodayKey()}）· 通关延续连胜并享双倍奖励！`
+        : this.map.isBossStage
+          ? `首领战：${this.map.name} · 跳跃挥斩符文球破盾！`
+          : `${this.map.name} · ↑+J挑飞 · ↓+J下砸 · 闪避取消后摇`,
+      opts?.isDailyRun ? 'gold' : this.map.isBossStage ? 'amber' : 'sky',
     );
     this.emitHud();
   }
@@ -558,6 +708,12 @@ export class MapleVocabEngine {
     this.drops = [];
     this.floatingTexts = [];
     this.particles = [];
+    this.delayedBombs = [];
+    this.zoomScale = 1;
+    this.bossIntroTimer = 0;
+    this.bossIntroData = null;
+    this.ultBannerTimer = 0;
+    this.ultBannerData = null;
     this.resetBossShield();
     this.bonusPortalSpawned = false;
     this.bonusRoomEntered = false;
@@ -592,12 +748,7 @@ export class MapleVocabEngine {
     const nonTown = BUILTIN_UNIT_SUMMARIES;
     const picked = nonTown[hash % nonTown.length];
     if (!picked) return;
-    await this.enterStage(picked.id);
-    this.map.isDailyRun = true;
-    this.map.name = `每日挑战 · ${this.map.name}`;
-    this.resonanceCharge = 50;
-    this.showToast(`🔥 每日挑战（${todayKey}）· 通关延续连胜并享双倍奖励！`, 'gold');
-    this.emitHud();
+    await this.enterStage(picked.id, { isDailyRun: true, dailyTodayKey: todayKey });
   }
 
   public async enterTower(startFloor = 1, riskMode = false): Promise<void> {
@@ -1184,6 +1335,7 @@ export class MapleVocabEngine {
     this.projectiles = [];
     this.slashes = [];
     this.drops = [];
+    this.delayedBombs = [];
     this.activeChallenge = null;
     this.player = this.createPlayerState(this.map.spawnX, this.map.spawnY);
     this.petVisual = this.createPetVisual();
@@ -1237,6 +1389,7 @@ export class MapleVocabEngine {
     this.projectiles = [];
     this.slashes = [];
     this.drops = [];
+    this.delayedBombs = [];
     this.player = this.createPlayerState(parent.playerX, parent.playerY);
     this.player.invulnTimer = 1.6;
     this.petVisual = this.createPetVisual();
@@ -1445,6 +1598,9 @@ export class MapleVocabEngine {
         this.breakBossShield(challenge.word);
       } else {
         this.triggerResonanceBurst(challenge.word);
+      }
+      if (this.tutorialActive && this.tutorialStep === 'word') {
+        this.completeTutorial();
       }
       this.emitHud();
     } else {
@@ -2419,6 +2575,9 @@ export class MapleVocabEngine {
           p.jumpsUsed = 1;
           rpgAudio.playJump();
           this.spawnBurst(p.x, p.y, '#E2E8F0', 6, 'circle');
+          if (this.tutorialActive && this.tutorialStep === 'move_jump') {
+            this.tutorialJumped = true;
+          }
         } else if (job.doubleJump && p.jumpsUsed < job.mobility.maxJumps) {
           p.vy = -job.jumpVel * (this.save.job === 'thief' && p.jumpsUsed === 2 ? 0.88 : 0.92);
           p.jumpBufferTimer = 0;
@@ -2462,6 +2621,19 @@ export class MapleVocabEngine {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.x = clamp(p.x, 34, this.map.width - 34);
+      if (this.tutorialActive && this.tutorialStep === 'move_jump') {
+        if (Math.abs(p.x - this.tutorialStartX) >= 65) {
+          this.tutorialMoved = true;
+        }
+        if (this.tutorialMoved && this.tutorialJumped) {
+          if (this.map.isTown) {
+            this.showToast('👉 向右走进「冒险光门」按 F，或点左侧按钮一键出发！', 'gold');
+            this.setTutorialStep('enter_stage');
+          } else {
+            this.setTutorialStep('attack');
+          }
+        }
+      }
       if (isMageFloat && Math.random() < 0.35) {
         this.particles.push({
           x: p.x + (Math.random() - 0.5) * 20,
@@ -2590,6 +2762,9 @@ export class MapleVocabEngine {
 
     p.dashCooldown = job.mobility.cooldown * this.stats.dashCdMul;
     p.dashTimer = 0.22;
+    if (this.tutorialActive && this.tutorialStep === 'dash') {
+      this.setTutorialStep('kill');
+    }
     // V2.0 Dash Cancel: dashing resets basic attack recovery/cooldown!
     p.attackCooldown = 0;
     p.attackTimer = 0;
@@ -2695,6 +2870,9 @@ export class MapleVocabEngine {
     p.attackDuration = Math.min(0.24, p.attackCooldown * 0.9);
     p.attackTimer = p.attackDuration;
     p.attackComboStep = (p.attackComboStep + 1) % 3;
+    if (this.tutorialActive && this.tutorialStep === 'attack') {
+      this.setTutorialStep('dash');
+    }
 
     const dmg = Math.round(this.stats.atk * (1 + p.attackComboStep * 0.08) * feverMul * streakDmgMul * buffAtkMul);
     let isCrit = Math.random() < this.stats.critRate + buffCritBonus + (p.feverTimer > 0 ? 0.25 : 0) + (p.critBuffTimer > 0 ? 0.28 : 0);
@@ -2898,6 +3076,9 @@ export class MapleVocabEngine {
     }
 
     this.save.mp -= mpCost;
+    if (this.tutorialActive && this.tutorialStep === 'attack') {
+      this.setTutorialStep('dash');
+    }
     const lvCdMul = Math.max(0.75, 1 - (skillLv - 1) * 0.05);
     const streakCdMul = this.wordStreak >= 8 ? 0.85 : 1;
     p.skillCooldowns[key] = skill.cooldown * this.stats.skillCdMul * lvCdMul * streakCdMul;
@@ -3321,6 +3502,9 @@ export class MapleVocabEngine {
     const coinGain = Math.round(m.coinReward * coinMul);
 
     this.save.totalKills += 1;
+    if (this.tutorialActive && this.tutorialStep === 'kill') {
+      this.setTutorialStep('word');
+    }
     this.save.monsterKills[m.archetype.id] = (this.save.monsterKills[m.archetype.id] ?? 0) + 1;
     this.bumpDailyProgress('kills', 1);
     if (m.eliteAffix || m.isBountyWord) {
@@ -4462,31 +4646,40 @@ export class MapleVocabEngine {
     };
 
     if (this.renderMode === '3d' && this.renderer3d) {
-      this.renderer3d.setVisible(true);
-      this.renderer3d.render({
-        viewW: renderData.viewW,
-        viewH: renderData.viewH,
-        camX: renderData.camX,
-        camY: renderData.camY,
-        shakeX: renderData.shakeX,
-        shakeY: renderData.shakeY,
-        time: renderData.time,
-        biome: renderData.biome,
-        map: renderData.map,
-        player: renderData.player,
-        job: renderData.job,
-        pet: renderData.pet,
-        monsters: renderData.monsters,
-        bossShield: renderData.bossShield,
-        projectiles: renderData.projectiles,
-        slashes: renderData.slashes,
-        drops: renderData.drops,
-        particles: renderData.particles,
-        ambient: renderData.ambient,
-        delayedBombs: renderData.delayedBombs ?? [],
-        zoomScale: renderData.zoomScale ?? 1,
-      });
-      render3DOverlay(renderData, (wx, wy, z) => this.renderer3d!.projectToScreen(wx, wy, z));
+      try {
+        this.renderer3d.setVisible(true);
+        this.renderer3d.render({
+          viewW: renderData.viewW,
+          viewH: renderData.viewH,
+          camX: renderData.camX,
+          camY: renderData.camY,
+          shakeX: renderData.shakeX,
+          shakeY: renderData.shakeY,
+          time: renderData.time,
+          biome: renderData.biome,
+          map: renderData.map,
+          player: renderData.player,
+          job: renderData.job,
+          pet: renderData.pet,
+          monsters: renderData.monsters,
+          bossShield: renderData.bossShield,
+          projectiles: renderData.projectiles,
+          slashes: renderData.slashes,
+          drops: renderData.drops,
+          particles: renderData.particles,
+          ambient: renderData.ambient,
+          delayedBombs: renderData.delayedBombs ?? [],
+          zoomScale: renderData.zoomScale ?? 1,
+        });
+        render3DOverlay(renderData, (wx, wy, z) => this.renderer3d!.projectToScreen(wx, wy, z));
+      } catch (err) {
+        console.warn('[3D] Runtime render error, falling back to 2D:', err);
+        this.renderMode = '2d';
+        this.renderer3d.setVisible(false);
+        this.showToast('3D 渲染异常，已自动切换为 2D 稳定模式', 'amber');
+        this.emitHud();
+        renderGameWorld(renderData);
+      }
     } else {
       if (this.renderer3d) this.renderer3d.setVisible(false);
       renderGameWorld(renderData);
@@ -4612,6 +4805,7 @@ export class MapleVocabEngine {
       audio: { ...this.save.audio },
       miniEntities,
       summary: this.summary,
+      tutorial: this.getTutorialHudState(),
       saveVersion: this.saveVersion,
     });
   }

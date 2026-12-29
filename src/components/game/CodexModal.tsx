@@ -1,7 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { X, Volume2, Search, BookOpen, AlertCircle, CheckCircle2, RotateCcw, Trophy } from 'lucide-react';
+import {
+  X,
+  Volume2,
+  Search,
+  BookOpen,
+  AlertCircle,
+  CheckCircle2,
+  RotateCcw,
+  Trophy,
+  BookmarkPlus,
+  BookmarkCheck,
+  Trash2,
+} from 'lucide-react';
 import { CONTINENTS, loadContinentUnits } from '../../data';
-import { UI_ICON_URLS } from '../../game/assets';
 import type { GameSave } from '../../game/types';
 import type { ContinentId, VocabItem } from '../../types';
 
@@ -10,10 +21,14 @@ interface CodexModalProps {
   initialTab?: CodexTab;
   onClose: () => void;
   onSpeakWord: (word: string) => void;
+  onBookmarkWord?: (word: VocabItem, unitLabel?: string) => void;
+  onToggleMistakeMastered?: (vocabId: string) => void;
+  onRemoveMistake?: (vocabId: string) => void;
+  onClearMasteredMistakes?: () => void;
 }
 
 type CodexTab = 'codex' | 'mistakes' | 'sprint';
-type SprintMode = 'meaning' | 'cloze';
+type SprintMode = 'meaning' | 'cloze' | 'mistakes';
 type SprintPhase = 'ready' | 'running' | 'done';
 
 interface SprintQuestion {
@@ -24,6 +39,7 @@ interface SprintQuestion {
 }
 
 interface SprintWrongEntry {
+  vocabItem: VocabItem;
   word: string;
   phonetic?: string;
   meaning: string;
@@ -112,11 +128,11 @@ function pickSprintQuestion(pool: VocabItem[], mode: SprintMode): SprintQuestion
 }
 
 function getSprintRankBadge(score: number): { label: string; pct: string; tone: string } {
-  if (score >= 420) return { label: '星渊神话', pct: '超越 97% 玩家', tone: 'text-fuchsia-300' };
-  if (score >= 300) return { label: '钻石王牌', pct: '超越 88% 玩家', tone: 'text-sky-300' };
-  if (score >= 200) return { label: '黄金星使', pct: '超越 74% 玩家', tone: 'text-amber-300' };
-  if (score >= 120) return { label: '白银猎手', pct: '超越 56% 玩家', tone: 'text-slate-200' };
-  return { label: '青铜旅者', pct: '热身起步中', tone: 'text-orange-200' };
+  if (score >= 420) return { label: 'SSS 裂隙统帅', pct: '超越 97% 指挥官', tone: 'text-amber-300' };
+  if (score >= 300) return { label: 'S 首席顾问', pct: '超越 88% 指挥官', tone: 'text-cyan-300' };
+  if (score >= 200) return { label: 'A 战术军官', pct: '超越 74% 指挥官', tone: 'text-emerald-300' };
+  if (score >= 120) return { label: 'B 高级破译员', pct: '超越 56% 指挥官', tone: 'text-slate-200' };
+  return { label: 'C 见习观测员', pct: '破译校准中', tone: 'text-slate-400' };
 }
 
 export const CodexModal: React.FC<CodexModalProps> = ({
@@ -124,6 +140,10 @@ export const CodexModal: React.FC<CodexModalProps> = ({
   initialTab = 'codex',
   onClose,
   onSpeakWord,
+  onBookmarkWord,
+  onToggleMistakeMastered,
+  onRemoveMistake,
+  onClearMasteredMistakes,
 }) => {
   const [tab, setTab] = useState<CodexTab>(initialTab);
   const [continentId, setContinentId] = useState<ContinentId>('c1');
@@ -233,11 +253,35 @@ export const CodexModal: React.FC<CodexModalProps> = ({
     return loaded;
   }, [continentId, wordsByContinent]);
 
+  const pendingMistakeVocab = useMemo<VocabItem[]>(() => {
+    return Object.values(save.mistakes)
+      .filter((m) => !m.mastered)
+      .map((m) => ({
+        id: m.vocabId,
+        word: m.word,
+        ukIpa: m.ukIpa,
+        usIpa: m.usIpa,
+        phonetic: m.phonetic,
+        meaning: m.meaning,
+        pos: '',
+        variant: m.variant,
+        hint: m.hint,
+        exampleEn: m.exampleEn,
+        exampleZh: m.exampleZh,
+        continentId: m.continentId,
+      }));
+  }, [save.mistakes]);
+
   const startSprint = useCallback(async () => {
     setSprintLoading(true);
-    const pool = await ensureSprintPool();
+    const basePool = await ensureSprintPool();
     setSprintLoading(false);
-    const q = pickSprintQuestion(pool, sprintMode);
+    const effectivePool =
+      sprintMode === 'mistakes' && pendingMistakeVocab.length >= 4
+        ? pendingMistakeVocab
+        : basePool;
+    sprintPoolRef.current = effectivePool;
+    const q = pickSprintQuestion(effectivePool, sprintMode === 'mistakes' ? 'meaning' : sprintMode);
     if (!q) return;
     setSprintScore(0);
     setSprintCombo(0);
@@ -249,7 +293,7 @@ export const CodexModal: React.FC<CodexModalProps> = ({
     setSprintFlash(null);
     setSprintQuestion(q);
     setSprintPhase('running');
-  }, [ensureSprintPool, sprintMode]);
+  }, [ensureSprintPool, pendingMistakeVocab, sprintMode]);
 
   const answerSprint = useCallback(
     (idx: number) => {
@@ -274,7 +318,13 @@ export const CodexModal: React.FC<CodexModalProps> = ({
           if (prev.some((w) => w.word === tw.word)) return prev;
           return [
             ...prev,
-            { word: tw.word, phonetic: tw.phonetic, meaning: tw.meaning, exampleEn: tw.exampleEn },
+            {
+              vocabItem: tw,
+              word: tw.word,
+              phonetic: tw.phonetic,
+              meaning: tw.meaning,
+              exampleEn: tw.exampleEn,
+            },
           ];
         });
       }
@@ -285,7 +335,10 @@ export const CodexModal: React.FC<CodexModalProps> = ({
         setSprintFlash(null);
       }, 220);
 
-      const nextQ = pickSprintQuestion(sprintPoolRef.current, sprintMode);
+      const nextQ = pickSprintQuestion(
+        sprintPoolRef.current,
+        sprintMode === 'mistakes' ? 'meaning' : sprintMode,
+      );
       setSprintQuestion(nextQ);
     },
     [sprintCombo, sprintMode, sprintPhase, sprintQuestion]
@@ -336,141 +389,170 @@ export const CodexModal: React.FC<CodexModalProps> = ({
     [save.wordMastery]
   );
 
+  const exposedTotal = useMemo(
+    () => Object.values(save.wordMastery).filter((m) => (m.seen ?? 0) > 0 || m.correct > 0).length,
+    [save.wordMastery]
+  );
+
   return (
-    <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-3 backdrop-blur-sm sm:p-5">
-      <div className="flex max-h-[88dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-amber-200/25 bg-slate-900/95 text-slate-100 shadow-2xl">
+    <div className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-[#04070d]/84 p-3 backdrop-blur-sm sm:p-5">
+      <div className="clip-tactical flex max-h-[90dvh] w-full max-w-4xl flex-col overflow-hidden border border-slate-400/20 bg-[#0b111e] text-slate-100 shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-5">
-          <div className="flex items-center gap-3">
-            <img src={UI_ICON_URLS.skill} alt="" className="h-9 w-9 shrink-0 object-contain" />
-            <div>
-              <h2 className="text-lg font-bold text-amber-100">星象图鉴 · 星渊狂飙</h2>
-              <p className="text-xs text-slate-400 tabular-nums">
-                已解锁 {masteredTotal}/2562 词 · 待刷错词 {pendingMistakeCount} · 狂飙段位「{getSprintRankBadge(sprintBest).label}」({sprintBest}分)
-              </p>
+        <div className="flex items-center justify-between gap-3 border-b border-white/10 bg-[#080d17] px-5 py-4 sm:px-6">
+          <div>
+            <div className="font-mono text-[10px] tracking-[0.22em] text-cyan-300/90 uppercase">
+              CET-6 ARCHIVE · TERMINAL
             </div>
+            <h2 className="mt-0.5 text-lg font-bold tracking-[0.1em] text-slate-50">
+              六级战术词库 · 极速破译训练
+            </h2>
+            <p className="mt-0.5 font-mono text-xs text-slate-400 tabular-nums">
+              已沉浸 {exposedTotal}/2562 词（精熟 {masteredTotal}）· 待复核生词 {pendingMistakeCount} · 极速评级「{getSprintRankBadge(sprintBest).label}」({sprintBest} 分)
+            </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="关闭词典"
-            className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/15 bg-slate-800/80 text-slate-200 hover:border-amber-300/50"
+            className="flex h-9 w-9 items-center justify-center border border-white/12 bg-[#101829] text-slate-300 transition hover:border-cyan-400/60 hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Tabs + Search */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-slate-950/50 px-4 py-2.5 sm:px-5">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#070b14] px-5 py-2.5 sm:px-6">
+          <div className="flex flex-wrap items-center border border-white/10 bg-[#060911]">
             <button
               type="button"
               onClick={() => setTab('codex')}
-              className={`flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+              className={`flex h-9 items-center gap-1.5 px-3.5 text-xs font-semibold whitespace-nowrap shrink-0 transition ${
                 tab === 'codex'
-                  ? 'border-amber-300/75 bg-amber-400/20 text-amber-100'
-                  : 'border-white/10 bg-slate-900/70 text-slate-300 hover:border-white/25'
+                  ? 'border-b-2 border-amber-400 bg-amber-400/15 text-amber-200'
+                  : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <BookOpen className="h-3.5 w-3.5" />
-              六级词库图鉴
+              <span>六级词库档案</span>
             </button>
             <button
               type="button"
               onClick={() => setTab('mistakes')}
-              className={`flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+              className={`flex h-9 items-center gap-1.5 px-3.5 text-xs font-semibold whitespace-nowrap shrink-0 transition ${
                 tab === 'mistakes'
-                  ? 'border-rose-300/75 bg-rose-500/20 text-rose-100'
-                  : 'border-white/10 bg-slate-900/70 text-slate-300 hover:border-white/25'
+                  ? 'border-b-2 border-rose-400 bg-rose-500/15 text-rose-200'
+                  : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <AlertCircle className="h-3.5 w-3.5" />
-              错题温习 ({Object.keys(save.mistakes).length})
+              <span>误译复盘本 ({Object.keys(save.mistakes).length})</span>
             </button>
             <button
               type="button"
               onClick={() => setTab('sprint')}
-              className={`flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+              className={`flex h-9 items-center gap-1.5 px-3.5 text-xs font-semibold whitespace-nowrap shrink-0 transition ${
                 tab === 'sprint'
-                  ? 'border-sky-300/80 bg-sky-500/20 text-sky-100'
-                  : 'border-white/10 bg-slate-900/70 text-slate-300 hover:border-white/25'
+                  ? 'border-b-2 border-cyan-400 bg-cyan-400/15 text-cyan-200'
+                  : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <img src={UI_ICON_URLS.sprint} alt="" className="h-4 w-4 object-contain" />
-              星渊狂飙 60s
+              <span>60s 极速破译</span>
             </button>
           </div>
           {tab !== 'sprint' && (
             <div className="relative w-full sm:w-64">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索英文或中文释义..."
-                className="h-9 w-full rounded-lg border border-slate-700 bg-slate-950/90 pl-8 pr-3 text-xs text-slate-100 outline-none focus:border-amber-300/65"
+                placeholder="检索英文词条或中文释义..."
+                className="h-9 w-full border border-white/12 bg-[#060911] pl-8 pr-3 text-xs text-slate-100 outline-none focus:border-cyan-400/65"
               />
             </div>
           )}
         </div>
 
-        {/* Continent Selector (codex tab) */}
+        {/* Sector Selector (codex tab) */}
         {tab === 'codex' && (
-          <div className="flex gap-1.5 overflow-x-auto border-b border-white/10 px-4 py-2 sm:px-5">
+          <div className="flex gap-1.5 overflow-x-auto border-b border-white/10 bg-[#080d17] px-5 py-2 sm:px-6">
             {CONTINENTS.map((c) => (
               <button
                 key={c.id}
                 type="button"
                 onClick={() => setContinentId(c.id)}
-                className={`h-8 rounded-lg border px-2.5 text-xs whitespace-nowrap shrink-0 transition ${
+                className={`h-8 border px-3 font-mono text-xs whitespace-nowrap shrink-0 transition ${
                   continentId === c.id
-                    ? 'border-sky-300/70 bg-sky-400/20 font-semibold text-sky-100'
-                    : 'border-white/10 bg-slate-950/50 text-slate-400 hover:text-slate-200'
+                    ? 'border-cyan-400/70 bg-cyan-400/15 font-semibold text-cyan-100'
+                    : 'border-white/10 bg-[#0c1322] text-slate-400 hover:border-white/25 hover:text-slate-200'
                 }`}
               >
-                {c.shortName} ({c.wordCount})
+                SEC-0{c.index} {c.shortName} ({c.wordCount})
               </button>
             ))}
           </div>
         )}
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+        <div className="flex-1 overflow-y-auto p-5 sm:p-6">
           {tab === 'sprint' ? (
             <div className="mx-auto flex max-w-2xl flex-col gap-4">
               {sprintPhase === 'ready' && (
-                <div className="flex flex-col items-center gap-4 rounded-2xl border border-amber-200/20 bg-slate-950/70 p-6 text-center">
-                  <img src={UI_ICON_URLS.sprint} alt="考前冲刺" className="h-20 w-20 object-contain drop-shadow" />
+                <div className="clip-tactical-sm flex flex-col items-center gap-4 border border-white/12 bg-[#0d1526] p-6 text-center">
                   <div>
-                    <h3 className="text-xl font-bold text-amber-100">星渊狂飙 · 60 秒连斩</h3>
-                    <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
-                      键盘 1–4 极速斩词！3 连斩起 ×2、8 连斩起 ×3 得分，冲击「星渊神话」段位。
+                    <div className="font-mono text-[10px] tracking-[0.22em] text-cyan-300 uppercase">
+                      60S DRILL PROTOCOL
+                    </div>
+                    <h3 className="mt-1 text-xl font-bold tracking-wider text-slate-50">
+                      60 秒极速破译考核
+                    </h3>
+                    <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
+                      键盘 1–4 快速判定词条释义与语境填空；3 连对起 ×2、8 连对起 ×3 积分。
                     </p>
                   </div>
 
                   {/* Mode Switch */}
-                  <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-slate-900/90 p-1">
+                  <div className="flex flex-wrap items-center justify-center border border-white/12 bg-[#060911] p-1">
                     <button
                       type="button"
                       onClick={() => setSprintMode('meaning')}
-                      className={`h-9 rounded-lg px-4 text-xs font-semibold transition ${
+                      className={`h-9 px-4 text-xs font-semibold transition ${
                         sprintMode === 'meaning'
-                          ? 'bg-amber-400/25 text-amber-100 ring-1 ring-amber-300/60'
+                          ? 'bg-amber-400 text-[#060911]'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      极速释义斩
+                      释义速判
                     </button>
                     <button
                       type="button"
                       onClick={() => setSprintMode('cloze')}
-                      className={`h-9 rounded-lg px-4 text-xs font-semibold transition ${
+                      className={`h-9 px-4 text-xs font-semibold transition ${
                         sprintMode === 'cloze'
-                          ? 'bg-sky-400/25 text-sky-100 ring-1 ring-sky-300/60'
+                          ? 'bg-cyan-400 text-[#060911]'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      语境盲盒空
+                      语境盲盒填空
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pendingMistakeVocab.length < 4}
+                      onClick={() => setSprintMode('mistakes')}
+                      title={
+                        pendingMistakeVocab.length < 4
+                          ? '需先积攒或标记至少 4 个待复核生词'
+                          : '专攻个人错题/生词档案'
+                      }
+                      className={`h-9 px-4 text-xs font-semibold transition ${
+                        pendingMistakeVocab.length < 4
+                          ? 'cursor-not-allowed text-slate-600'
+                          : sprintMode === 'mistakes'
+                            ? 'bg-rose-400 text-[#060911]'
+                            : 'text-rose-300/90 hover:text-rose-200'
+                      }`}
+                    >
+                      生词专项 ({pendingMistakeVocab.length})
                     </button>
                   </div>
 
@@ -478,40 +560,40 @@ export const CodexModal: React.FC<CodexModalProps> = ({
                     type="button"
                     disabled={sprintLoading}
                     onClick={() => void startSprint()}
-                    className="h-11 rounded-xl bg-gradient-to-r from-amber-400 to-orange-400 px-8 text-sm font-bold text-slate-950 shadow-lg transition hover:brightness-110 disabled:opacity-60"
+                    className="clip-tactical-sm h-11 bg-amber-400 px-8 text-sm font-bold tracking-[0.14em] text-[#060911] transition hover:bg-amber-300 disabled:opacity-60"
                   >
-                    {sprintLoading ? '正在召集词魂...' : '开启 60s 狂飙'}
+                    {sprintLoading ? '正在载入六级词库...' : '开始 60s 考核'}
                   </button>
-                  <p className="text-xs text-slate-400 tabular-nums">
-                    当前最高：{sprintBest} 分 · <span className={getSprintRankBadge(sprintBest).tone}>{getSprintRankBadge(sprintBest).label}</span>（{getSprintRankBadge(sprintBest).pct}）
+                  <p className="font-mono text-xs text-slate-400 tabular-nums">
+                    历史最高：{sprintBest} 分 · <span className={getSprintRankBadge(sprintBest).tone}>{getSprintRankBadge(sprintBest).label}</span>（{getSprintRankBadge(sprintBest).pct}）
                   </p>
                 </div>
               )}
 
               {sprintPhase === 'running' && sprintQuestion && (
                 <div
-                  className={`flex flex-col gap-4 rounded-2xl border bg-slate-950/80 p-5 transition-colors ${
+                  className={`clip-tactical-sm flex flex-col gap-4 border bg-[#0d1526] p-5 transition-colors ${
                     sprintFlash === 'ok'
                       ? 'border-emerald-400/80'
                       : sprintFlash === 'err'
-                      ? 'border-rose-400/80'
-                      : 'border-amber-200/25'
+                        ? 'border-rose-500/80'
+                        : 'border-white/15'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-3 text-xs tabular-nums">
-                    <span className={`font-bold ${sprintTimeLeft <= 10 ? 'text-rose-300' : 'text-amber-200'}`}>
-                      剩余 {sprintTimeLeft}s
+                  <div className="flex items-center justify-between gap-3 font-mono text-xs tabular-nums">
+                    <span className={`font-bold ${sprintTimeLeft <= 10 ? 'text-rose-400' : 'text-amber-300'}`}>
+                      TIME {sprintTimeLeft}s
                     </span>
-                    <span className="font-semibold text-sky-200">
-                      得分 {sprintScore} · 连对 {sprintCombo}
+                    <span className="font-semibold text-cyan-300">
+                      SCORE {sprintScore} · 连对 {sprintCombo}
                       {sprintCombo >= 8 ? ' (×3)' : sprintCombo >= 3 ? ' (×2)' : ''}
                     </span>
                   </div>
 
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div className="h-1.5 w-full overflow-hidden bg-slate-800">
                     <div
                       className={`h-full transition-[width] duration-300 ${
-                        sprintTimeLeft <= 10 ? 'bg-rose-400' : 'bg-amber-300'
+                        sprintTimeLeft <= 10 ? 'bg-rose-500' : 'bg-cyan-400'
                       }`}
                       style={{ width: `${(sprintTimeLeft / SPRINT_DURATION) * 100}%` }}
                     />
@@ -531,26 +613,26 @@ export const CodexModal: React.FC<CodexModalProps> = ({
                           type="button"
                           onClick={() => onSpeakWord(sprintQuestion.target.word)}
                           title="朗读"
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-slate-900 text-slate-300 hover:border-amber-300/60 hover:text-amber-200"
+                          className="flex h-8 w-8 shrink-0 items-center justify-center border border-white/15 bg-[#080d17] text-slate-300 hover:border-cyan-400/60 hover:text-cyan-200"
                         >
                           <Volume2 className="h-4 w-4" />
                         </button>
                       )}
                     </div>
                     {sprintQuestion.subHint && (
-                      <p className="text-xs text-slate-300">{sprintQuestion.subHint}</p>
+                      <p className="text-xs text-slate-400">{sprintQuestion.subHint}</p>
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {sprintQuestion.options.map((opt, idx) => (
                       <button
                         key={`${sprintQuestion.target.id}-${idx}`}
                         type="button"
                         onClick={() => answerSprint(idx)}
-                        className="flex min-h-[48px] items-center gap-2.5 rounded-xl border border-white/15 bg-slate-900/90 px-3.5 py-2.5 text-left text-xs font-medium text-slate-100 transition hover:border-amber-300/70 hover:bg-slate-800 sm:text-sm"
+                        className="flex min-h-[48px] items-center gap-2.5 border border-white/12 bg-[#080d17] px-3.5 py-2.5 text-left text-xs font-medium text-slate-100 transition hover:border-cyan-400/70 hover:bg-cyan-400/10 sm:text-sm"
                       >
-                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-800 font-mono text-[11px] font-bold text-amber-300">
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center border border-white/15 font-mono text-[11px] font-bold text-cyan-300">
                           {idx + 1}
                         </span>
                         <span className="flex-1">{opt.label}</span>
@@ -561,57 +643,80 @@ export const CodexModal: React.FC<CodexModalProps> = ({
               )}
 
               {sprintPhase === 'done' && (
-                <div className="flex flex-col gap-4 rounded-2xl border border-amber-200/25 bg-slate-950/80 p-6">
+                <div className="clip-tactical-sm flex flex-col gap-4 border border-white/15 bg-[#0d1526] p-6">
                   <div className="flex flex-col items-center gap-2 text-center">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-400/15 text-amber-300 ring-1 ring-amber-300/40">
+                    <div className="flex h-12 w-12 items-center justify-center border border-amber-400/40 bg-amber-400/15 text-amber-300">
                       <Trophy className="h-6 w-6" />
                     </div>
-                    <h3 className="text-xl font-bold text-amber-100">狂飙战绩：{sprintScore} 分</h3>
-                    <div className={`text-sm font-black tracking-wide ${getSprintRankBadge(sprintScore).tone}`}>
-                      段位：{getSprintRankBadge(sprintScore).label} · {getSprintRankBadge(sprintScore).pct}
+                    <h3 className="text-xl font-bold text-slate-50">考核得分：{sprintScore} 分</h3>
+                    <div className={`font-mono text-sm font-bold tracking-wide ${getSprintRankBadge(sprintScore).tone}`}>
+                      评定：{getSprintRankBadge(sprintScore).label} · {getSprintRankBadge(sprintScore).pct}
                     </div>
-                    <p className="text-xs text-slate-300 tabular-nums">
-                      命中 {sprintCorrect}/{sprintTotal}（{sprintTotal > 0 ? Math.round((sprintCorrect / sprintTotal) * 100) : 0}%）· 最高连斩 {sprintBestCombo} · 历史最佳 {sprintBest} 分
+                    <p className="font-mono text-xs text-slate-400 tabular-nums">
+                      命中 {sprintCorrect}/{sprintTotal}（{sprintTotal > 0 ? Math.round((sprintCorrect / sprintTotal) * 100) : 0}%）· 最高连对 {sprintBestCombo} · 历史最佳 {sprintBest} 分
                     </p>
                     <button
                       type="button"
                       onClick={() => void startSprint()}
-                      className="mt-2 flex h-10 items-center gap-1.5 rounded-xl bg-amber-400 px-5 text-xs font-bold text-slate-950 transition hover:brightness-110"
+                      className="clip-tactical-sm mt-2 flex h-10 items-center gap-1.5 bg-amber-400 px-5 text-xs font-bold tracking-wider text-[#060911] transition hover:bg-amber-300"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
-                      再来一局
+                      <span>再次考核</span>
                     </button>
                   </div>
 
                   {sprintWrongs.length > 0 && (
                     <div className="border-t border-white/10 pt-3">
-                      <h4 className="mb-2 text-xs font-semibold text-rose-200">
-                        本局失误词汇复盘（{sprintWrongs.length} 词）
+                      <h4 className="mb-2 font-mono text-xs font-semibold text-rose-300">
+                        本轮误译复盘 ({sprintWrongs.length} 词)
                       </h4>
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        {sprintWrongs.map((w) => (
-                          <div
-                            key={w.word}
-                            className="flex items-start justify-between gap-2 rounded-xl border border-rose-300/20 bg-slate-900/75 p-2.5"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-baseline gap-1.5">
-                                <span className="text-sm font-bold text-white">{w.word}</span>
-                                {w.phonetic && (
-                                  <span className="text-[11px] text-slate-400">{w.phonetic}</span>
-                                )}
-                              </div>
-                              <p className="mt-0.5 text-xs text-slate-200">{w.meaning}</p>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => onSpeakWord(w.word)}
-                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-slate-950 text-slate-300 hover:border-amber-300/60"
+                        {sprintWrongs.map((w) => {
+                          const isBookmarked = Boolean(save.mistakes[w.vocabItem.id]);
+                          return (
+                            <div
+                              key={w.word}
+                              className="flex items-start justify-between gap-2 border border-rose-500/25 bg-[#120b12] p-2.5"
                             >
-                              <Volume2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        ))}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-baseline gap-1.5">
+                                  <span className="text-sm font-bold text-white">{w.word}</span>
+                                  {w.phonetic && (
+                                    <span className="font-mono text-[11px] text-slate-400">{w.phonetic}</span>
+                                  )}
+                                </div>
+                                <p className="mt-0.5 text-xs text-slate-300">{w.meaning}</p>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                {onBookmarkWord && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onBookmarkWord(w.vocabItem, '60s 极速考核')}
+                                    className={`flex h-8 items-center gap-1 border px-2 font-mono text-[10px] transition ${
+                                      isBookmarked
+                                        ? 'border-amber-400/50 bg-amber-400/15 text-amber-200'
+                                        : 'border-white/12 bg-[#080d17] text-slate-300 hover:border-amber-400/60 hover:text-amber-200'
+                                    }`}
+                                    title={isBookmarked ? '已收入生词本' : '收入生词/错题档案'}
+                                  >
+                                    {isBookmarked ? (
+                                      <BookmarkCheck className="h-3.5 w-3.5 text-amber-300" />
+                                    ) : (
+                                      <BookmarkPlus className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => onSpeakWord(w.word)}
+                                  className="flex h-8 w-8 items-center justify-center border border-white/12 bg-[#080d17] text-slate-300 hover:border-cyan-400/60"
+                                >
+                                  <Volume2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -620,34 +725,39 @@ export const CodexModal: React.FC<CodexModalProps> = ({
             </div>
           ) : tab === 'codex' ? (
             loading ? (
-              <div className="py-12 text-center text-sm text-slate-400">
-                正在载入本大陆六级词典...
+              <div className="py-12 text-center font-mono text-sm text-slate-400">
+                正在读取战区 CET-6 词汇档案...
               </div>
             ) : activeWords.length === 0 ? (
-              <div className="py-12 text-center text-sm text-slate-400">
-                未找到匹配词汇
+              <div className="py-12 text-center font-mono text-sm text-slate-400">
+                未检索到匹配词汇
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {activeWords.map((w) => {
                   const rec = save.wordMastery[w.id];
+                  const isBookmarked = Boolean(save.mistakes[w.id]);
                   return (
                     <div
                       key={w.id}
-                      className="flex items-start justify-between gap-2 rounded-xl border border-white/10 bg-slate-950/65 p-3"
+                      className="flex items-start justify-between gap-2 border border-white/10 bg-[#0d1526] p-3"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-baseline gap-2">
                           <span className="text-sm font-bold text-white">{w.word}</span>
                           {w.phonetic && (
-                            <span className="text-[11px] text-slate-400">{w.phonetic}</span>
+                            <span className="font-mono text-[11px] text-slate-400">{w.phonetic}</span>
                           )}
-                          {rec && rec.correct > 0 && (
-                            <span className="flex items-center gap-0.5 text-[10px] text-emerald-300 tabular-nums">
+                          {rec && rec.correct > 0 ? (
+                            <span className="flex items-center gap-0.5 font-mono text-[10px] text-emerald-300 tabular-nums">
                               <CheckCircle2 className="h-3 w-3" />
-                              ×{rec.correct}
+                              精熟×{rec.correct}
                             </span>
-                          )}
+                          ) : rec && (rec.seen ?? 0) > 0 ? (
+                            <span className="font-mono text-[10px] text-cyan-300/85 tabular-nums">
+                              沉浸×{rec.seen}
+                            </span>
+                          ) : null}
                         </div>
                         <div className="mt-1 text-xs text-slate-200">
                           {w.pos && (
@@ -663,58 +773,124 @@ export const CodexModal: React.FC<CodexModalProps> = ({
                           </p>
                         )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onSpeakWord(w.word)}
-                        title="朗读"
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-slate-900 text-slate-300 transition hover:border-amber-300/60 hover:text-amber-200"
-                      >
-                        <Volume2 className="h-4 w-4" />
-                      </button>
+                      <div className="flex shrink-0 flex-col gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onSpeakWord(w.word)}
+                          title="朗读"
+                          className="flex h-8 w-8 items-center justify-center border border-white/12 bg-[#080d17] text-slate-300 transition hover:border-cyan-400/60 hover:text-cyan-200"
+                        >
+                          <Volume2 className="h-3.5 w-3.5" />
+                        </button>
+                        {onBookmarkWord && (
+                          <button
+                            type="button"
+                            onClick={() => onBookmarkWord(w, `SEC-${continentId.toUpperCase()}`)}
+                            title={isBookmarked ? '已收入生词/错题档案' : '标为生词优先强化'}
+                            className={`flex h-8 w-8 items-center justify-center border transition ${
+                              isBookmarked
+                                ? 'border-amber-400/50 bg-amber-400/15 text-amber-300'
+                                : 'border-white/12 bg-[#080d17] text-slate-400 hover:border-amber-400/60 hover:text-amber-200'
+                            }`}
+                          >
+                            {isBookmarked ? (
+                              <BookmarkCheck className="h-3.5 w-3.5" />
+                            ) : (
+                              <BookmarkPlus className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
               </div>
             )
           ) : mistakes.length === 0 ? (
-            <div className="py-16 text-center text-sm text-slate-400">
-              错题本目前为空。在冒险中不小心点错的六级词魂会自动收录到这里。
+            <div className="py-16 text-center font-mono text-sm text-slate-400">
+              生词与误译档案为空。战斗中按 [B] 标生词或破译误译的词汇将归档至此，并优先出现在后续词频流中。
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {mistakes.map((m) => (
-                <div
-                  key={m.vocabId}
-                  className="flex items-start justify-between gap-2 rounded-xl border border-rose-300/20 bg-slate-950/65 p-3"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-baseline gap-2">
-                      <span className="text-sm font-bold text-white">{m.word}</span>
-                      {m.phonetic && (
-                        <span className="text-[11px] text-slate-400">{m.phonetic}</span>
-                      )}
-                      <span className="text-[10px] tabular-nums text-rose-300">
-                        错 {m.errorCount} 次
-                      </span>
-                      {m.mastered && (
-                        <span className="text-[10px] text-emerald-300">已复习掌握</span>
-                      )}
-                    </div>
-                    <div className="mt-1 text-xs text-slate-200">{m.meaning}</div>
-                    <div className="mt-1 text-[11px] text-slate-400">
-                      来源：{m.unitLabel}
-                    </div>
-                  </div>
+            <div className="flex flex-col gap-3">
+              {mistakes.some((m) => m.mastered) && onClearMasteredMistakes && (
+                <div className="flex items-center justify-between border border-emerald-400/20 bg-emerald-400/5 px-3 py-2 font-mono text-xs text-slate-300">
+                  <span>
+                    已掌握 {mistakes.filter((m) => m.mastered).length} 词，可一键清理已稳固词汇
+                  </span>
                   <button
                     type="button"
-                    onClick={() => onSpeakWord(m.word)}
-                    title="朗读"
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-slate-900 text-slate-300 transition hover:border-amber-300/60 hover:text-amber-200"
+                    onClick={onClearMasteredMistakes}
+                    className="border border-emerald-400/50 bg-emerald-400/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-400 hover:text-[#060911]"
                   >
-                    <Volume2 className="h-4 w-4" />
+                    清理已掌握
                   </button>
                 </div>
-              ))}
+              )}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {mistakes.map((m) => (
+                  <div
+                    key={m.vocabId}
+                    className={`flex items-start justify-between gap-2 border p-3 transition ${
+                      m.mastered
+                        ? 'border-emerald-500/25 bg-[#091412]/80 opacity-75'
+                        : 'border-rose-500/25 bg-[#120b12]'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-baseline gap-2">
+                        <span className="text-sm font-bold text-white">{m.word}</span>
+                        {m.phonetic && (
+                          <span className="font-mono text-[11px] text-slate-400">{m.phonetic}</span>
+                        )}
+                        <span className="font-mono text-[10px] tabular-nums text-rose-300">
+                          标记 {m.errorCount} 次
+                        </span>
+                        {m.mastered && (
+                          <span className="font-mono text-[10px] text-emerald-300">已掌握</span>
+                        )}
+                      </div>
+                      <div className="mt-1 text-xs text-slate-200">{m.meaning}</div>
+                      <div className="mt-1 font-mono text-[11px] text-slate-400">
+                        来源：{m.unitLabel}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onSpeakWord(m.word)}
+                        title="朗读"
+                        className="flex h-8 w-8 items-center justify-center border border-white/12 bg-[#080d17] text-slate-300 transition hover:border-cyan-400/60 hover:text-cyan-200"
+                      >
+                        <Volume2 className="h-3.5 w-3.5" />
+                      </button>
+                      {onToggleMistakeMastered && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleMistakeMastered(m.vocabId)}
+                          title={m.mastered ? '重新标为待复核' : '标记已掌握'}
+                          className={`flex h-8 w-8 items-center justify-center border transition ${
+                            m.mastered
+                              ? 'border-emerald-400/60 bg-emerald-400/20 text-emerald-200'
+                              : 'border-white/12 bg-[#080d17] text-slate-400 hover:border-emerald-400/60 hover:text-emerald-200'
+                          }`}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      {onRemoveMistake && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveMistake(m.vocabId)}
+                          title="移出档案"
+                          className="flex h-8 w-8 items-center justify-center border border-white/12 bg-[#080d17] text-slate-400 transition hover:border-rose-400/60 hover:text-rose-200"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>

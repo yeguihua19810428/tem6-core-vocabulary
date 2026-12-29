@@ -240,8 +240,24 @@ export function addContactShadow(parent: THREE.Object3D, radius = 0.45): THREE.M
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(radius * 2.2, radius * 1.6), mat);
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.y = 0.025;
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  mesh.userData.noShadow = true;
+  mesh.userData.sharedMap = true;
   parent.add(mesh);
   return mesh;
+}
+
+export function disposeObject3D(obj: THREE.Object3D): void {
+  obj.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.geometry?.dispose();
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    for (const mat of mats) {
+      if (mat) mat.dispose();
+    }
+  });
 }
 
 function trackMaterials(root: THREE.Object3D) {
@@ -249,6 +265,11 @@ function trackMaterials(root: THREE.Object3D) {
   const baseColors = new Map<THREE.MeshStandardMaterial, THREE.Color>();
   root.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
+      if (obj.userData.noShadow) {
+        obj.castShadow = false;
+        obj.receiveShadow = false;
+        return;
+      }
       const m = (obj as THREE.Mesh).material;
       if (m instanceof THREE.MeshStandardMaterial && !baseColors.has(m)) {
         materials.push(m);
@@ -499,6 +520,9 @@ export function buildHero3D(
   );
   auraRing.rotation.x = -Math.PI / 2;
   auraRing.position.y = 0.04;
+  auraRing.castShadow = false;
+  auraRing.receiveShadow = false;
+  auraRing.userData.noShadow = true;
   root.add(auraRing);
 
   const { materials, baseColors } = trackMaterials(root);
@@ -694,6 +718,9 @@ export function buildMonster3D(
   );
   auraRing.rotation.x = -Math.PI / 2;
   auraRing.position.y = 0.04;
+  auraRing.castShadow = false;
+  auraRing.receiveShadow = false;
+  auraRing.userData.noShadow = true;
   root.add(auraRing);
 
   const { materials, baseColors } = trackMaterials(root);
@@ -754,7 +781,7 @@ export function buildNpc3D(npc: NpcEntity): THREE.Group {
     root.add(halo);
   }
   root.traverse((o) => {
-    if ((o as THREE.Mesh).isMesh) {
+    if ((o as THREE.Mesh).isMesh && !o.userData.noShadow) {
       o.castShadow = true;
       o.receiveShadow = true;
     }
@@ -1009,7 +1036,7 @@ export function buildProp3D(prop: PropDecor, biomeCapColor: string): THREE.Group
     }
   }
   g.traverse((o) => {
-    if ((o as THREE.Mesh).isMesh) {
+    if ((o as THREE.Mesh).isMesh && !o.userData.noShadow) {
       o.castShadow = prop.kind !== 'flower' && prop.kind !== 'bush';
       o.receiveShadow = true;
     }

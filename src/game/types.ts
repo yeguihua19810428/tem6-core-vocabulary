@@ -535,6 +535,7 @@ export interface WordChallenge {
 export interface WordMasteryEntry {
   correct: number;
   wrong: number;
+  seen?: number;
   lastSeenAt: number;
 }
 
@@ -592,6 +593,8 @@ export interface GameSave {
   dailyState: DailyQuestState;
   skillLevels: Record<string, number>;
   passiveLevels: Record<string, number>;
+  tutorialDone?: boolean;
+  tutorialRewardClaimed?: boolean;
   audio: {
     bgm: boolean;
     sfx: boolean;
@@ -711,6 +714,24 @@ export interface InputState {
   petSkill: boolean;
 }
 
+export type TutorialStepId =
+  | 'move_jump'
+  | 'enter_stage'
+  | 'attack'
+  | 'dash'
+  | 'kill'
+  | 'word'
+  | 'done';
+
+export interface TutorialHudState {
+  active: boolean;
+  step: TutorialStepId;
+  index: number;
+  total: number;
+  moved: boolean;
+  jumped: boolean;
+}
+
 export interface HudSnapshot {
   screen: GameScreenState;
   mapId: string;
@@ -797,5 +818,6 @@ export interface HudSnapshot {
   audio: GameSave['audio'];
   miniEntities: Array<{ x: number; y: number; kind: 'monster' | 'boss' | 'npc' | 'portal' | 'target' | 'bonus' }>;
   summary: StageSummary | null;
+  tutorial: TutorialHudState | null;
   saveVersion: number;
 }

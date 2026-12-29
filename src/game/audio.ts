@@ -143,6 +143,7 @@ class GameAudioEngine {
   private bgmStep = 0;
   private currentBiome = 'town';
   private intensity = 0;
+  private sfxLastAt: Record<string, number> = {};
 
   public setIntensity(level: number) {
     this.intensity = Math.max(0, Math.min(2, Math.floor(level)));
@@ -257,9 +258,18 @@ class GameAudioEngine {
     osc.stop(startTime + duration + 0.02);
   }
 
-  private sfx(fn: (now: number) => void) {
+  private sfx(fn: (now: number) => void, tag?: string, minGapMs = 0) {
     if (!this.sfxEnabled || !this.ctx || this.ctx.state !== 'running') return;
+    if (tag && minGapMs > 0) {
+      const nowMs = performance.now();
+      if (nowMs - (this.sfxLastAt[tag] ?? 0) < minGapMs) return;
+      this.sfxLastAt[tag] = nowMs;
+    }
     fn(this.ctx.currentTime);
+  }
+
+  private jitter(freq: number, spread = 0.08): number {
+    return freq * (1 + (Math.random() - 0.5) * 2 * spread);
   }
 
   public playJump() {
@@ -275,9 +285,10 @@ class GameAudioEngine {
 
   public playSlash() {
     this.sfx((now) => {
-      this.tone(320, 'sawtooth', now, 0.08, 0.055, 110);
-      this.tone(580, 'triangle', now, 0.06, 0.035, 220);
-    });
+      const p = this.jitter(320, 0.08);
+      this.tone(p, 'sawtooth', now, 0.075, 0.048, 110);
+      this.tone(p * 1.8, 'triangle', now, 0.055, 0.03, 220);
+    }, 'slash', 85);
   }
 
   public playMagic() {
@@ -403,6 +414,45 @@ class GameAudioEngine {
 
   public playClick() {
     this.sfx((now) => this.tone(620, 'sine', now, 0.05, 0.04, 780));
+  }
+
+  public playSniperShot(isCrit = false) {
+    this.sfx((now) => {
+      const hi = this.jitter(isCrit ? 1180 : 920, 0.07);
+      this.tone(hi, 'sawtooth', now, 0.06, isCrit ? 0.055 : 0.04, 165);
+      this.tone(isCrit ? 480 : 320, 'triangle', now + 0.01, 0.075, 0.035, 90);
+    }, isCrit ? 'sniper_crit' : 'sniper', isCrit ? 40 : 95);
+  }
+
+  public playArcanistPulse() {
+    this.sfx((now) => {
+      const low = this.jitter(240, 0.06);
+      this.tone(low, 'sawtooth', now, 0.14, 0.042, 86);
+      this.tone(low * 2.15, 'sine', now, 0.12, 0.038, 260);
+    }, 'arcanist', 120);
+  }
+
+  public playCryoChime() {
+    this.sfx((now) => {
+      const c = this.jitter(1320, 0.07);
+      this.tone(c, 'sine', now, 0.085, 0.032, 988);
+      this.tone(c * 1.33, 'triangle', now + 0.025, 0.095, 0.022, 1244);
+    }, 'cryo', 120);
+  }
+
+  public playDeployOp() {
+    this.sfx((now) => {
+      this.tone(280, 'triangle', now, 0.09, 0.06, 520);
+      this.tone(560, 'sine', now + 0.045, 0.12, 0.05, 840);
+    });
+  }
+
+  public playOverclockActivate() {
+    this.sfx((now) => {
+      this.tone(261.63, 'sawtooth', now, 0.22, 0.055, 523.25);
+      this.tone(523.25, 'triangle', now + 0.08, 0.26, 0.065, 1046.5);
+      this.tone(1567.98, 'sine', now + 0.16, 0.28, 0.05);
+    });
   }
 
   public speakWord(word: string, rate = 0.92) {

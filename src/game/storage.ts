@@ -75,6 +75,8 @@ export function createDefaultSave(job: JobId = 'warrior'): GameSave {
     dailyState: createDailyState(getTodayKey()),
     skillLevels: {},
     passiveLevels: {},
+    tutorialDone: false,
+    tutorialRewardClaimed: false,
     audio: {
       bgm: true,
       sfx: true,
@@ -226,6 +228,12 @@ function sanitizeSave(raw: unknown): GameSave {
     wordMastery: sanitizeMastery(obj.wordMastery),
     mistakes: sanitizeMistakes(obj.mistakes),
     totalKills: typeof obj.totalKills === 'number' && Number.isFinite(obj.totalKills) ? Math.max(0, Math.floor(obj.totalKills)) : 0,
+    tutorialDone:
+      typeof obj.tutorialDone === 'boolean'
+        ? obj.tutorialDone
+        : (Array.isArray(obj.clearedStageIds) && obj.clearedStageIds.length > 0) ||
+          (typeof obj.totalKills === 'number' && obj.totalKills >= 3),
+    tutorialRewardClaimed: Boolean(obj.tutorialRewardClaimed),
     totalResonanceHits:
       typeof obj.totalResonanceHits === 'number' && Number.isFinite(obj.totalResonanceHits)
         ? Math.max(0, Math.floor(obj.totalResonanceHits))

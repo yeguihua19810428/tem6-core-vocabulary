@@ -20,7 +20,9 @@ import {
   ClipboardList,
   Zap,
   Gift,
+  HelpCircle,
 } from 'lucide-react';
+import { TutorialCoach } from './TutorialCoach';
 import { JOBS, POTION_MAP } from '../../game/data';
 import { JOB_SPRITE_URLS, UI_ICON_URLS } from '../../game/assets';
 import type {
@@ -54,6 +56,10 @@ interface GameHudProps {
   onExportSave: () => void;
   renderMode: '3d' | '2d';
   onToggleRenderMode: () => void;
+  onOpenGuide: () => void;
+  onQuickStartStage: () => void;
+  onAdvanceTutorialStep: () => void;
+  onSkipTutorial: () => void;
 }
 
 function pickBestHpPotion(potions: Record<PotionId, number>): PotionId {
@@ -101,6 +107,10 @@ export const GameHud: React.FC<GameHudProps> = ({
   onExportSave,
   renderMode,
   onToggleRenderMode,
+  onOpenGuide,
+  onQuickStartStage,
+  onAdvanceTutorialStep,
+  onSkipTutorial,
 }) => {
   const [confirmReset, setConfirmReset] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
@@ -153,8 +163,9 @@ export const GameHud: React.FC<GameHudProps> = ({
     <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-2 sm:p-3">
       {/* TOP BAR */}
       <div className="flex items-start justify-between gap-2">
-        {/* Top-Left: Classic Player Status Frame */}
-        <div className="pointer-events-auto flex w-[224px] flex-col gap-1.5 rounded-xl border border-amber-200/20 bg-slate-950/80 p-2.5 text-slate-100 shadow-lg backdrop-blur-md sm:w-[258px]">
+        {/* Top-Left: Classic Player Status Frame + Live Tutorial Coach */}
+        <div className="flex flex-col items-start">
+          <div className="pointer-events-auto flex w-[224px] flex-col gap-1.5 rounded-xl border border-amber-200/20 bg-slate-950/80 p-2.5 text-slate-100 shadow-lg backdrop-blur-md sm:w-[258px]">
           <div className="flex items-center justify-between gap-1.5">
             <div className="flex min-w-0 items-center gap-2">
               {!avatarFailed && (
@@ -280,6 +291,17 @@ export const GameHud: React.FC<GameHudProps> = ({
               </span>
             </div>
           </div>
+          </div>
+          {hud.tutorial?.active && hud.screen === 'PLAYING' && (
+            <TutorialCoach
+              tutorial={hud.tutorial}
+              isTown={hud.isTown}
+              onQuickStartStage={onQuickStartStage}
+              onAdvanceStep={onAdvanceTutorialStep}
+              onSkip={onSkipTutorial}
+              onOpenGuide={onOpenGuide}
+            />
+          )}
         </div>
 
         {/* Top-Center: Stage Progress / Boss Bar / Word Resonance Bar */}
@@ -555,6 +577,15 @@ export const GameHud: React.FC<GameHudProps> = ({
             >
               <img src={UI_ICON_URLS.skill} alt="图鉴" className="h-4.5 w-4.5 object-contain" />
               <span className="hidden md:inline">图鉴·狂飙</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenGuide}
+              title="新手操作教学与按键速查"
+              className="flex h-9 items-center gap-1 rounded-lg border border-amber-300/35 bg-slate-950/85 px-2.5 text-xs font-semibold text-amber-200 whitespace-nowrap shrink-0 transition hover:border-amber-300/80 hover:text-amber-100"
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">教学</span>
             </button>
             <button
               type="button"
@@ -901,6 +932,14 @@ export const GameHud: React.FC<GameHudProps> = ({
               >
                 <Play className="h-4 w-4 fill-current" />
                 继续游戏
+              </button>
+              <button
+                type="button"
+                onClick={onOpenGuide}
+                className="flex h-10 items-center justify-center gap-2 rounded-lg border border-amber-300/40 bg-amber-950/45 text-sm font-semibold text-amber-200 transition hover:border-amber-300/80 hover:bg-amber-900/45"
+              >
+                <HelpCircle className="h-4 w-4" />
+                操作教学与引导
               </button>
               <button
                 type="button"

@@ -3163,10 +3163,27 @@ export function render3DOverlay(
   ctx.save();
   ctx.clearRect(0, 0, viewW, viewH);
 
+  // Moving platform directional cues
+  for (const plat of map.platforms) {
+    if (!plat.moveAxis || !(plat.moveRange && plat.moveRange > 0)) continue;
+    const p = project(plat.x + plat.w * 0.5, plat.y + plat.h * 0.5, 0.25);
+    if (p.x < -1000 || p.x < -40 || p.x > viewW + 40) continue;
+    ctx.save();
+    ctx.font = '800 11px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(15,23,42,0.85)';
+    const arrow = plat.moveAxis === 'x' ? '⇄' : '⇅';
+    ctx.strokeText(arrow, p.x, p.y + 4);
+    ctx.fillStyle = '#bae6fd';
+    ctx.fillText(arrow, p.x, p.y + 4);
+    ctx.restore();
+  }
+
   // Portals: crisp floating destination nameplate + interact cue
   for (const pt of map.portals) {
     const p = project(pt.x, pt.y - 118, 0);
-    if (p.x < -120 || p.x > viewW + 120) continue;
+    if (p.x < -1000 || p.x < -120 || p.x > viewW + 120) continue;
     const isNear = nearbyPortal?.id === pt.id;
     ctx.save();
     ctx.font = '800 12px "PingFang SC", system-ui, sans-serif';
@@ -3184,13 +3201,13 @@ export function render3DOverlay(
     ctx.restore();
   }
 
-  // NPCs: name & interaction prompt
+  // NPCs: name, interaction prompt & nearby greeting bubble
   for (const npc of map.npcs) {
     const p = project(npc.x, npc.y - 84, 0);
-    if (p.x < -100 || p.x > viewW + 100) continue;
+    if (p.x < -1000 || p.x < -100 || p.x > viewW + 100) continue;
     const isNear = nearbyNpc?.id === npc.id;
     ctx.save();
-    const label = isNear ? `[E] ${npc.name}` : npc.name;
+    const label = isNear ? `[F] ${npc.name}` : npc.name;
     ctx.font = '800 12px "PingFang SC", system-ui, sans-serif';
     const tw = Math.max(66, ctx.measureText(label).width + 20);
     ctx.fillStyle = isNear ? 'rgba(15,23,42,0.92)' : 'rgba(15,23,42,0.68)';
@@ -3202,21 +3219,36 @@ export function render3DOverlay(
     ctx.fillStyle = isNear ? '#fef08a' : '#f1f5f9';
     ctx.textAlign = 'center';
     ctx.fillText(label, p.x, p.y + 3.5);
+    if (isNear && npc.greeting) {
+      const gText = npc.greeting.length > 26 ? `${npc.greeting.slice(0, 25)}…` : npc.greeting;
+      ctx.font = '700 11px "PingFang SC", system-ui, sans-serif';
+      const gw = Math.min(260, ctx.measureText(gText).width + 18);
+      ctx.fillStyle = 'rgba(255,251,235,0.94)';
+      ctx.strokeStyle = npc.accentColor;
+      ctx.lineWidth = 1.4;
+      roundRect(ctx, p.x - gw * 0.5, p.y - 40, gw, 22, 7);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#1e293b';
+      ctx.fillText(gText, p.x, p.y - 25.5);
+    }
     ctx.restore();
   }
 
   // Player overhead title badge
   if (d.playerTitleLabel) {
     const p = project(player.x, player.y - 84, 0.12);
-    ctx.save();
-    ctx.font = '800 11px "PingFang SC", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = 'rgba(15,23,42,0.85)';
-    ctx.strokeText(d.playerTitleLabel, p.x, p.y);
-    ctx.fillStyle = d.playerTitleColor || '#fef08a';
-    ctx.fillText(d.playerTitleLabel, p.x, p.y);
-    ctx.restore();
+    if (p.x > -1000) {
+      ctx.save();
+      ctx.font = '800 11px "PingFang SC", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(15,23,42,0.85)';
+      ctx.strokeText(d.playerTitleLabel, p.x, p.y);
+      ctx.fillStyle = d.playerTitleColor || '#fef08a';
+      ctx.fillText(d.playerTitleLabel, p.x, p.y);
+      ctx.restore();
+    }
   }
 
   // Monsters & Bosses: HP bars, Bounty/Elite tags, Resonance word plaques & Execute hint
@@ -3224,7 +3256,7 @@ export function render3DOverlay(
     if (mon.hp <= 0) continue;
     const headOffset = mon.isBoss ? mon.h + 38 : mon.h + 26;
     const p = project(mon.x, mon.y - headOffset, 0.08);
-    if (p.x < -120 || p.x > viewW + 120) continue;
+    if (p.x < -1000 || p.x < -120 || p.x > viewW + 120) continue;
     const ratio = Math.max(0, Math.min(1, mon.hp / Math.max(1, mon.maxHp)));
 
     // HP bar (non-boss or hurt)
@@ -3240,7 +3272,8 @@ export function render3DOverlay(
       }
     }
 
-    // Bounty or Execute prompt
+    // Bounty or Execute prompt (matches engine.ts <= 0.22 execute threshold)
+    const canExecute = !mon.isBoss && ratio <= 0.22 && ratio > 0;
     if (mon.isBountyWord) {
       ctx.save();
       ctx.font = '900 10px system-ui, sans-serif';
@@ -3251,7 +3284,7 @@ export function render3DOverlay(
       ctx.fillStyle = '#fde047';
       ctx.fillText('BOUNTY ×3', p.x, p.y - 6);
       ctx.restore();
-    } else if (!mon.isBoss && ratio <= 0.25 && ratio > 0) {
+    } else if (canExecute) {
       ctx.save();
       ctx.font = '900 10px system-ui, sans-serif';
       ctx.textAlign = 'center';
@@ -3265,7 +3298,7 @@ export function render3DOverlay(
 
     // CET-6 Word tag floating cleanly above resonance/word monsters
     if (mon.wordText && !mon.isBoss) {
-      const yOff = mon.isBountyWord || ratio <= 0.25 ? -20 : -8;
+      const yOff = mon.isBountyWord || canExecute ? -20 : -8;
       ctx.save();
       ctx.font = '800 12px system-ui, "PingFang SC", sans-serif';
       const tw = Math.max(58, ctx.measureText(mon.wordText).width + 18);
@@ -3282,34 +3315,68 @@ export function render3DOverlay(
     }
   }
 
+  // Boss Telegraph countdown warning labels
+  if (bossShield?.telegraphs?.length) {
+    for (const tg of bossShield.telegraphs) {
+      if (tg.resolved) continue;
+      const remain = Math.max(0, tg.warnTime - tg.elapsed);
+      const tx = tg.kind === 'meteor' ? tg.x : tg.x + tg.w * 0.5;
+      const ty = tg.kind === 'meteor' ? tg.y - 42 : tg.y - 26;
+      const tp = project(tx, ty, 0.35);
+      if (tp.x < -1000 || tp.x < -120 || tp.x > viewW + 120) continue;
+      const label =
+        tg.kind === 'meteor'
+          ? `☄ 陨石 ${remain.toFixed(1)}s`
+          : tg.kind === 'beam'
+            ? `⚡ 光束 ${remain.toFixed(1)}s`
+            : `🔥 震波 ${remain.toFixed(1)}s`;
+      ctx.save();
+      ctx.font = '900 12px "PingFang SC", system-ui, sans-serif';
+      const tw = Math.max(82, ctx.measureText(label).width + 18);
+      ctx.fillStyle = 'rgba(127,29,29,0.9)';
+      ctx.strokeStyle = tg.elapsed / Math.max(0.01, tg.warnTime) > 0.72 ? '#fef08a' : '#fb7185';
+      ctx.lineWidth = 2;
+      roundRect(ctx, tp.x - tw * 0.5, tp.y - 12, tw, 22, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fef2f2';
+      ctx.textAlign = 'center';
+      ctx.fillText(label, tp.x, tp.y + 3.5);
+      ctx.restore();
+    }
+  }
+
   // Boss Shield Target Word Plaque & Orbiting Rune Orb Labels
   const bossMon = monsters.find((m) => m.isBoss && m.hp > 0);
   if (bossShield?.active && bossMon) {
     if (bossShield.wordChallenge?.word?.word) {
       const bp = project(bossMon.x, bossMon.y - bossMon.h - 68, 0.2);
-      const wordText = bossShield.wordChallenge.word.word;
-      ctx.save();
-      ctx.font = '900 18px system-ui, "PingFang SC", sans-serif';
-      const tw = Math.max(108, ctx.measureText(wordText).width + 36);
-      ctx.fillStyle = 'rgba(15,23,42,0.92)';
-      ctx.strokeStyle = '#f59e0b';
-      ctx.lineWidth = 2.6;
-      roundRect(ctx, bp.x - tw * 0.5, bp.y - 20, tw, 34, 10);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#fef08a';
-      ctx.textAlign = 'center';
-      ctx.fillText(wordText, bp.x, bp.y + 4);
-      ctx.font = '800 10px "PingFang SC", system-ui, sans-serif';
-      ctx.fillStyle = '#bae6fd';
-      ctx.strokeStyle = 'rgba(15,23,42,0.9)';
-      ctx.lineWidth = 2.5;
-      ctx.strokeText('斩击正确符文球破盾', bp.x, bp.y - 26);
-      ctx.fillText('斩击正确符文球破盾', bp.x, bp.y - 26);
-      ctx.restore();
+      if (bp.x > -1000) {
+        const wordText = bossShield.wordChallenge.word.word;
+        ctx.save();
+        ctx.font = '900 18px system-ui, "PingFang SC", sans-serif';
+        const tw = Math.max(108, ctx.measureText(wordText).width + 36);
+        ctx.fillStyle = 'rgba(15,23,42,0.92)';
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 2.6;
+        roundRect(ctx, bp.x - tw * 0.5, bp.y - 20, tw, 34, 10);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fef08a';
+        ctx.textAlign = 'center';
+        ctx.fillText(wordText, bp.x, bp.y + 4);
+        ctx.font = '800 10px "PingFang SC", system-ui, sans-serif';
+        ctx.fillStyle = '#bae6fd';
+        ctx.strokeStyle = 'rgba(15,23,42,0.9)';
+        ctx.lineWidth = 2.5;
+        ctx.strokeText('斩击正确符文球破盾', bp.x, bp.y - 26);
+        ctx.fillText('斩击正确符文球破盾', bp.x, bp.y - 26);
+        ctx.restore();
+      }
     }
     bossShield.orbs.forEach((orb, idx) => {
       const op = project(orb.x, orb.y, 0.45);
+      if (op.x < -1000) return;
       ctx.save();
       ctx.textAlign = 'center';
       ctx.strokeStyle = 'rgba(12,18,34,0.92)';
@@ -3331,6 +3398,7 @@ export function render3DOverlay(
   for (const drop of drops) {
     if (drop.word && (drop.kind === 'gem' || drop.kind === 'scroll' || drop.kind === 'chest')) {
       const dp = project(drop.x, drop.y - 36, 0.2);
+      if (dp.x < -1000 || dp.x < -100 || dp.x > viewW + 100) continue;
       ctx.save();
       ctx.font = '800 10px system-ui, sans-serif';
       ctx.textAlign = 'center';
@@ -3346,6 +3414,7 @@ export function render3DOverlay(
   // Floating combat texts projected cleanly to 3D actor positions
   for (const ft of floatingTexts) {
     const fp = project(ft.x, ft.y, 0.5);
+    if (fp.x < -1000) continue;
     drawFloatingText(ctx, { ...ft, x: fp.x, y: fp.y });
   }
 
