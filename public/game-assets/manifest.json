@@ -51,7 +51,10 @@
       "c6-m3": { "sprite": "monsters/c6-m3.png", "width": 192, "height": 192, "pivot": { "x": 0.5, "y": 1.0 } },
       "c7-m1": { "sprite": "monsters/c7-m1.png", "width": 192, "height": 192, "pivot": { "x": 0.5, "y": 1.0 } },
       "c7-m2": { "sprite": "monsters/c7-m2.png", "width": 192, "height": 192, "pivot": { "x": 0.5, "y": 1.0 } },
-      "c7-m3": { "sprite": "monsters/c7-m3.png", "width": 192, "height": 192, "pivot": { "x": 0.5, "y": 1.0 } }
+      "c7-m3": { "sprite": "monsters/c7-m3.png", "width": 192, "height": 192, "pivot": { "x": 0.5, "y": 1.0 } },
+      "b-m1": { "sprite": "monsters/bonus-slime.png", "width": 192, "height": 192, "pivot": { "x": 0.5, "y": 1.0 } },
+      "b-m2": { "sprite": "monsters/bonus-slime.png", "width": 192, "height": 192, "pivot": { "x": 0.5, "y": 1.0 } },
+      "b-m3": { "sprite": "interactive/loot_chest.png", "width": 128, "height": 128, "pivot": { "x": 0.5, "y": 1.0 } }
     },
     "interactive": {
       "portal_gate": { "sprite": "interactive/portal_gate.png", "width": 256, "height": 256, "pivot": { "x": 0.5, "y": 1.0 } },
@@ -60,7 +63,12 @@
       "loot_coin": { "sprite": "interactive/loot_coin.png", "width": 96, "height": 96, "pivot": { "x": 0.5, "y": 0.5 } },
       "loot_gem": { "sprite": "interactive/loot_gem.png", "width": 96, "height": 96, "pivot": { "x": 0.5, "y": 0.5 } },
       "loot_potion_red": { "sprite": "interactive/loot_potion_red.png", "width": 96, "height": 96, "pivot": { "x": 0.5, "y": 0.5 } },
-      "loot_potion_blue": { "sprite": "interactive/loot_potion_blue.png", "width": 96, "height": 96, "pivot": { "x": 0.5, "y": 0.5 } }
+      "loot_potion_blue": { "sprite": "interactive/loot_potion_blue.png", "width": 96, "height": 96, "pivot": { "x": 0.5, "y": 0.5 } },
+      "loot_scroll": { "sprite": "interactive/loot_scroll.png", "width": 128, "height": 128, "pivot": { "x": 0.5, "y": 0.5 } },
+      "loot_stone": { "sprite": "interactive/loot_stone.png", "width": 128, "height": 128, "pivot": { "x": 0.5, "y": 0.5 } },
+      "explosive_barrel": { "sprite": "interactive/explosive_barrel.png", "width": 192, "height": 192, "pivot": { "x": 0.5, "y": 1.0 } },
+      "delayed_bomb": { "sprite": "interactive/delayed_bomb.png", "width": 192, "height": 192, "pivot": { "x": 0.5, "y": 0.5 } },
+      "rune_orb": { "sprite": "interactive/rune_orb.png", "width": 256, "height": 256, "pivot": { "x": 0.5, "y": 0.5 } }
     },
     "backgrounds": {
       "town": { "sky": "backgrounds/town_sky.jpg", "width": 1600, "height": 900 },

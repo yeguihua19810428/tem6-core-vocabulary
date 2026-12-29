@@ -28,8 +28,10 @@ import {
 import {
   AmbientMote,
   PetVisualState,
+  render3DOverlay,
   renderGameWorld,
 } from './renderer';
+import { Chibi3DRenderer } from './renderer3d';
 import {
   ACHIEVEMENTS,
   BOSS_RELICS,
@@ -177,6 +179,15 @@ export class MapleVocabEngine {
   private onHudUpdate: (snap: HudSnapshot) => void;
   private onOpenNpc: (role: 'shop' | 'mentor' | 'codex') => void;
   private onOpenWorldMap: () => void;
+  private renderer3d: Chibi3DRenderer | null = null;
+  private threeContainer: HTMLElement | null = null;
+  private renderMode: '3d' | '2d' = (() => {
+    try {
+      return localStorage.getItem('star-island-render-mode') === '2d' ? '2d' : '3d';
+    } catch {
+      return '3d';
+    }
+  })();
 
   private rafId: number | null = null;
   private lastTime = 0;
@@ -1550,7 +1561,66 @@ export class MapleVocabEngine {
     window.removeEventListener('keyup', this.boundKeyUp);
     window.removeEventListener('resize', this.boundResize);
     window.removeEventListener('blur', this.boundBlur);
+    if (this.renderer3d) {
+      this.renderer3d.dispose();
+      this.renderer3d = null;
+    }
+    this.threeContainer = null;
     rpgAudio.destroy();
+  }
+
+  public attach3DContainer(el: HTMLElement | null): void {
+    this.threeContainer = el;
+    if (!el) {
+      if (this.renderer3d) {
+        this.renderer3d.dispose();
+        this.renderer3d = null;
+      }
+      return;
+    }
+    if (this.renderMode === '3d') {
+      this.ensure3DRenderer();
+    }
+  }
+
+  public getRenderMode(): '3d' | '2d' {
+    return this.renderMode;
+  }
+
+  public setRenderMode(mode: '3d' | '2d'): '3d' | '2d' {
+    this.renderMode = mode;
+    try {
+      localStorage.setItem('star-island-render-mode', mode);
+    } catch {
+      // ignore storage errors
+    }
+    if (mode === '3d') {
+      const ok = this.ensure3DRenderer();
+      if (!ok) {
+        this.renderMode = '2d';
+      }
+    }
+    if (this.renderer3d) {
+      this.renderer3d.setVisible(this.renderMode === '3d');
+    }
+    this.render();
+    return this.renderMode;
+  }
+
+  private ensure3DRenderer(): boolean {
+    if (this.renderer3d) {
+      this.renderer3d.setVisible(true);
+      return true;
+    }
+    if (!this.threeContainer) return false;
+    try {
+      this.renderer3d = new Chibi3DRenderer(this.threeContainer);
+      this.renderer3d.resize(this.viewW, this.viewH);
+      return true;
+    } catch {
+      this.renderer3d = null;
+      return false;
+    }
   }
 
   // ===================== INTERNAL HELPERS =====================
@@ -1665,6 +1735,9 @@ export class MapleVocabEngine {
     this.canvas.width = Math.round(this.viewW * this.dpr);
     this.canvas.height = Math.round(this.viewH * this.dpr);
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    if (this.renderer3d) {
+      this.renderer3d.resize(this.viewW, this.viewH);
+    }
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
@@ -4349,7 +4422,7 @@ export class MapleVocabEngine {
 
     const trailSkin = getTrailSkin(this.save.activeTrailId);
     const activeTitle = getPlayerTitle(this.save.activeTitleId);
-    renderGameWorld({
+    const renderData = {
       ctx: this.ctx,
       viewW: this.viewW,
       viewH: this.viewH,
@@ -4386,7 +4459,38 @@ export class MapleVocabEngine {
       playerTitleColor: activeTitle.color,
       hpRatio: this.stats.maxHp > 0 ? this.save.hp / this.stats.maxHp : 1,
       combo: this.combo,
-    });
+    };
+
+    if (this.renderMode === '3d' && this.renderer3d) {
+      this.renderer3d.setVisible(true);
+      this.renderer3d.render({
+        viewW: renderData.viewW,
+        viewH: renderData.viewH,
+        camX: renderData.camX,
+        camY: renderData.camY,
+        shakeX: renderData.shakeX,
+        shakeY: renderData.shakeY,
+        time: renderData.time,
+        biome: renderData.biome,
+        map: renderData.map,
+        player: renderData.player,
+        job: renderData.job,
+        pet: renderData.pet,
+        monsters: renderData.monsters,
+        bossShield: renderData.bossShield,
+        projectiles: renderData.projectiles,
+        slashes: renderData.slashes,
+        drops: renderData.drops,
+        particles: renderData.particles,
+        ambient: renderData.ambient,
+        delayedBombs: renderData.delayedBombs ?? [],
+        zoomScale: renderData.zoomScale ?? 1,
+      });
+      render3DOverlay(renderData, (wx, wy, z) => this.renderer3d!.projectToScreen(wx, wy, z));
+    } else {
+      if (this.renderer3d) this.renderer3d.setVisible(false);
+      renderGameWorld(renderData);
+    }
   }
 
   private emitHud(): void {

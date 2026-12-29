@@ -18,7 +18,6 @@ import {
   ArrowRight,
   Lock,
   ClipboardList,
-  ScrollText,
   Zap,
   Gift,
 } from 'lucide-react';
@@ -53,6 +52,8 @@ interface GameHudProps {
   onTouchInput: (key: keyof InputState, pressed: boolean) => void;
   onHardReset: () => void;
   onExportSave: () => void;
+  renderMode: '3d' | '2d';
+  onToggleRenderMode: () => void;
 }
 
 function pickBestHpPotion(potions: Record<PotionId, number>): PotionId {
@@ -98,6 +99,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   onTouchInput,
   onHardReset,
   onExportSave,
+  renderMode,
+  onToggleRenderMode,
 }) => {
   const [confirmReset, setConfirmReset] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
@@ -246,11 +249,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                 {hud.player.coins}
               </span>
               <span className="flex items-center gap-0.5 text-[10px] text-sky-300" title="星辉强化卷">
-                <ScrollText className="h-3 w-3" />
+                <img src={UI_ICON_URLS.scroll} alt="卷轴" className="h-4 w-4 object-contain" />
                 {hud.player.starScrolls}
               </span>
               <span className="flex items-center gap-0.5 text-[10px] text-purple-300" title="洗练星石">
-                <img src={UI_ICON_URLS.gem} alt="星石" className="h-3.5 w-3.5 object-contain" />
+                <img src={UI_ICON_URLS.stone} alt="星石" className="h-4 w-4 object-contain" />
                 {hud.player.reforgeStones}
               </span>
             </div>
@@ -555,9 +558,21 @@ export const GameHud: React.FC<GameHudProps> = ({
             </button>
             <button
               type="button"
+              onClick={onToggleRenderMode}
+              title={renderMode === '3d' ? '切换为 2D 手绘模式' : '切换为 Q 版全 3D 模式'}
+              className={`flex h-9 items-center justify-center rounded-lg border px-2.5 text-[11px] font-bold whitespace-nowrap shrink-0 transition ${
+                renderMode === '3d'
+                  ? 'border-sky-300/65 bg-sky-950/90 text-sky-200 hover:border-sky-200'
+                  : 'border-amber-200/25 bg-slate-950/90 text-amber-200 hover:border-amber-300/60'
+              }`}
+            >
+              {renderMode === '3d' ? '3D' : '2D'}
+            </button>
+            <button
+              type="button"
               onClick={() => onToggleAudio('sfx')}
               title="切换音效"
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-amber-200/20 bg-slate-950/80 text-slate-200 shrink-0 backdrop-blur-md transition hover:border-amber-300/60"
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-amber-200/20 bg-slate-950/80 text-slate-200 shrink-0 transition hover:border-amber-300/60"
             >
               {anyAudioOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5 text-slate-500" />}
             </button>

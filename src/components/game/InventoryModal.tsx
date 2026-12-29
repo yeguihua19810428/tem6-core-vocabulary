@@ -353,8 +353,14 @@ export function InventoryModal({
                     当前装备 · 星之力强化与词缀洗练
                   </h3>
                   <div className="flex items-center gap-3 text-xs tabular-nums">
-                    <span className="text-sky-300">星辉强化卷：{save.starScrolls ?? 0}</span>
-                    <span className="text-purple-300">洗练星石：{save.reforgeStones ?? 0}</span>
+                    <span className="flex items-center gap-1 text-sky-300">
+                      <img src={UI_ICON_URLS.scroll} alt="卷轴" className="h-4 w-4 object-contain" />
+                      星辉强化卷：{save.starScrolls ?? 0}
+                    </span>
+                    <span className="flex items-center gap-1 text-purple-300">
+                      <img src={UI_ICON_URLS.stone} alt="星石" className="h-4 w-4 object-contain" />
+                      洗练星石：{save.reforgeStones ?? 0}
+                    </span>
                   </div>
                 </div>
 

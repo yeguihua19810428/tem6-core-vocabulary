@@ -23,10 +23,12 @@ import type {
 
 function GameShell() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const threeMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<MapleVocabEngine | null>(null);
   const pausedByModalRef = useRef<boolean>(false);
 
   const [hud, setHud] = useState<HudSnapshot | null>(null);
+  const [renderMode, setRenderMode] = useState<'3d' | '2d'>('3d');
   const [save, setSave] = useState<GameSave>(() => loadSave());
   const [worldMapOpen, setWorldMapOpen] = useState(false);
   const [inventoryOpen, setInventoryOpen] = useState(false);
@@ -69,6 +71,10 @@ function GameShell() {
     });
 
     engineRef.current = engine;
+    if (threeMountRef.current) {
+      engine.attach3DContainer(threeMountRef.current);
+    }
+    setRenderMode(engine.getRenderMode());
     setSave({ ...engine.getSaveSnapshot() });
 
     return () => {
@@ -482,11 +488,20 @@ function GameShell() {
     [syncSave],
   );
 
+  const handleToggleRenderMode = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const next = engine.getRenderMode() === '3d' ? '2d' : '3d';
+    const actual = engine.setRenderMode(next);
+    setRenderMode(actual);
+  }, []);
+
   const screen = hud?.screen ?? 'TITLE_MENU';
 
   return (
     <div className="relative h-[100dvh] w-screen overflow-hidden select-none bg-slate-950 text-slate-100">
-      <canvas ref={canvasRef} className="block h-full w-full touch-none" />
+      <div ref={threeMountRef} className="pointer-events-none absolute inset-0" />
+      <canvas ref={canvasRef} className="relative z-[1] block h-full w-full touch-none" />
 
       {screen === 'TITLE_MENU' && (
         <TitleScreen
@@ -546,6 +561,8 @@ function GameShell() {
           onTouchInput={handleTouchInput}
           onHardReset={handleHardReset}
           onExportSave={handleExportSave}
+          renderMode={renderMode}
+          onToggleRenderMode={handleToggleRenderMode}
         />
       )}
 

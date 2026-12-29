@@ -71,6 +71,9 @@ export const MONSTER_SPRITE_URLS: Record<string, string> = {
   'c5-boss': './game-assets/bosses/c5-boss.png',
   'c6-boss': './game-assets/bosses/c6-boss.png',
   'c7-boss': './game-assets/bosses/c7-boss.png',
+  'b-m1': './game-assets/monsters/bonus-slime.png',
+  'b-m2': './game-assets/monsters/bonus-slime.png',
+  'b-m3': './game-assets/interactive/loot_chest.png',
 };
 
 export const BIOME_BACKDROP_URLS: Record<string, string> = {
@@ -95,6 +98,11 @@ export const INTERACTIVE_SPRITE_URLS: Record<string, string> = {
   loot_gem: './game-assets/interactive/loot_gem.png',
   loot_potion_red: './game-assets/interactive/loot_potion_red.png',
   loot_potion_blue: './game-assets/interactive/loot_potion_blue.png',
+  loot_scroll: './game-assets/interactive/loot_scroll.png',
+  loot_stone: './game-assets/interactive/loot_stone.png',
+  explosive_barrel: './game-assets/interactive/explosive_barrel.png',
+  delayed_bomb: './game-assets/interactive/delayed_bomb.png',
+  rune_orb: './game-assets/interactive/rune_orb.png',
 };
 
 export const PROP_SPRITE_URLS: Record<string, string> = {
@@ -122,6 +130,8 @@ export const UI_ICON_URLS = {
   gem: './game-assets/interactive/loot_gem.png',
   potionRed: './game-assets/interactive/loot_potion_red.png',
   potionBlue: './game-assets/interactive/loot_potion_blue.png',
+  scroll: './game-assets/interactive/loot_scroll.png',
+  stone: './game-assets/interactive/loot_stone.png',
 } as const;
 
 export type UiIconKey = keyof typeof UI_ICON_URLS;
