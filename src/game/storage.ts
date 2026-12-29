@@ -56,6 +56,12 @@ export function createDefaultSave(job: JobId = 'warrior'): GameSave {
     elitesDefeated: 0,
     bestWordStreak: 0,
     bestTowerFloor: 0,
+    bestComboEver: 0,
+    totalDodgeCounters: 0,
+    dailyStreak: 0,
+    unlockedTrails: ['default'],
+    activeTrailId: 'default',
+    activeTitleId: 'novice',
     starScrolls: 3, // Gift 3 scrolls so players can test star-force right away!
     reforgeStones: 2,
     gearEnhancements: {},
@@ -129,6 +135,72 @@ function sanitizeSave(raw: unknown): GameSave {
       ? obj.activePetId
       : 'pet-squirrel';
 
+  const unlockedBossRelics = Array.isArray(obj.unlockedBossRelics)
+    ? Array.from(new Set(obj.unlockedBossRelics.filter((r): r is string => typeof r === 'string' && r.length > 0)))
+    : [];
+
+  const isSafeKey = (k: string): boolean => k !== '__proto__' && k !== 'constructor' && k !== 'prototype';
+  const toNonNegInt = (v: unknown, fallback = 0): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : fallback;
+
+  const sanitizeBestCombo = (src: unknown): Record<string, number> => {
+    if (!src || typeof src !== 'object') return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(src as Record<string, unknown>)) {
+      if (isSafeKey(k) && typeof v === 'number' && Number.isFinite(v)) {
+        out[k] = Math.max(0, Math.floor(v));
+      }
+    }
+    return out;
+  };
+
+  const sanitizeMastery = (src: unknown): Record<string, WordMasteryEntry> => {
+    if (!src || typeof src !== 'object') return {};
+    const out: Record<string, WordMasteryEntry> = {};
+    for (const [k, v] of Object.entries(src as Record<string, unknown>)) {
+      if (!isSafeKey(k) || !v || typeof v !== 'object') continue;
+      const e = v as Partial<WordMasteryEntry>;
+      out[k] = {
+        correct: toNonNegInt(e.correct),
+        wrong: toNonNegInt(e.wrong),
+        lastSeenAt: toNonNegInt(e.lastSeenAt),
+      };
+    }
+    return out;
+  };
+
+  const sanitizeMistakes = (src: unknown): Record<string, MistakeRecord> => {
+    if (!src || typeof src !== 'object') return {};
+    const out: Record<string, MistakeRecord> = {};
+    for (const [k, v] of Object.entries(src as Record<string, unknown>)) {
+      if (!isSafeKey(k) || !v || typeof v !== 'object') continue;
+      const m = v as Partial<MistakeRecord>;
+      if (typeof m.vocabId !== 'string' || typeof m.word !== 'string' || typeof m.meaning !== 'string') continue;
+      out[k] = {
+        ...(m as MistakeRecord),
+        errorCount: toNonNegInt(m.errorCount, 1),
+        streakCorrect: toNonNegInt(m.streakCorrect, 0),
+        lastWrongAt: toNonNegInt(m.lastWrongAt, 0),
+        mastered: Boolean(m.mastered),
+      };
+    }
+    return out;
+  };
+
+  const sanitizeAffixes = (src: unknown): Record<string, GearAffix> => {
+    if (!src || typeof src !== 'object') return {};
+    const out: Record<string, GearAffix> = {};
+    for (const [k, v] of Object.entries(src as Record<string, unknown>)) {
+      if (!isSafeKey(k) || !v || typeof v !== 'object') continue;
+      const a = v as Partial<GearAffix>;
+      if (typeof a.id !== 'string' || typeof a.label !== 'string' || typeof a.value !== 'number' || !Number.isFinite(a.value)) {
+        continue;
+      }
+      out[k] = a as GearAffix;
+    }
+    return out;
+  };
+
   return {
     version: 1,
     hasStarted: Boolean(obj.hasStarted),
@@ -150,9 +222,9 @@ function sanitizeSave(raw: unknown): GameSave {
     clearedStageIds: Array.isArray(obj.clearedStageIds)
       ? Array.from(new Set(obj.clearedStageIds.filter((id): id is string => typeof id === 'string' && id.length > 0)))
       : [],
-    stageBestCombo: obj.stageBestCombo && typeof obj.stageBestCombo === 'object' ? { ...obj.stageBestCombo } : {},
-    wordMastery: obj.wordMastery && typeof obj.wordMastery === 'object' ? { ...obj.wordMastery } : {},
-    mistakes: obj.mistakes && typeof obj.mistakes === 'object' ? { ...obj.mistakes } : {},
+    stageBestCombo: sanitizeBestCombo(obj.stageBestCombo),
+    wordMastery: sanitizeMastery(obj.wordMastery),
+    mistakes: sanitizeMistakes(obj.mistakes),
     totalKills: typeof obj.totalKills === 'number' && Number.isFinite(obj.totalKills) ? Math.max(0, Math.floor(obj.totalKills)) : 0,
     totalResonanceHits:
       typeof obj.totalResonanceHits === 'number' && Number.isFinite(obj.totalResonanceHits)
@@ -178,6 +250,33 @@ function sanitizeSave(raw: unknown): GameSave {
       typeof obj.bestTowerFloor === 'number' && Number.isFinite(obj.bestTowerFloor)
         ? Math.max(0, Math.floor(obj.bestTowerFloor))
         : 0,
+    bestJumpQuestSec:
+      typeof obj.bestJumpQuestSec === 'number' && Number.isFinite(obj.bestJumpQuestSec) && obj.bestJumpQuestSec > 0
+        ? Math.round(obj.bestJumpQuestSec * 10) / 10
+        : undefined,
+    bestComboEver: toNonNegInt(obj.bestComboEver, 0),
+    totalDodgeCounters: toNonNegInt(obj.totalDodgeCounters, 0),
+    dailyStreak: toNonNegInt(obj.dailyStreak, 0),
+    lastDailyClearDate: typeof obj.lastDailyClearDate === 'string' ? obj.lastDailyClearDate : undefined,
+    unlockedTrails: (() => {
+      const valid = new Set(['default', 'flame', 'thunder', 'aurora']);
+      const list = Array.isArray(obj.unlockedTrails)
+        ? obj.unlockedTrails.filter((t): t is GameSave['activeTrailId'] & string => typeof t === 'string' && valid.has(t))
+        : [];
+      if (!list.includes('default')) list.unshift('default');
+      return Array.from(new Set(list));
+    })(),
+    activeTrailId:
+      obj.activeTrailId === 'flame' || obj.activeTrailId === 'thunder' || obj.activeTrailId === 'aurora'
+        ? obj.activeTrailId
+        : 'default',
+    activeTitleId:
+      obj.activeTitleId === 'dodger' ||
+      obj.activeTitleId === 'skyrunner' ||
+      obj.activeTitleId === 'abyss' ||
+      obj.activeTitleId === 'sss'
+        ? obj.activeTitleId
+        : 'novice',
     starScrolls:
       typeof obj.starScrolls === 'number' && Number.isFinite(obj.starScrolls)
         ? Math.max(0, Math.floor(obj.starScrolls))
@@ -202,22 +301,17 @@ function sanitizeSave(raw: unknown): GameSave {
               .map(([k, v]) => [k, Math.max(0, Math.min(10, Math.floor(v)))]),
           )
         : {},
-    gearAffixes:
-      obj.gearAffixes && typeof obj.gearAffixes === 'object'
-        ? (obj.gearAffixes as Record<string, GearAffix>)
-        : {},
-    unlockedBossRelics: Array.isArray(obj.unlockedBossRelics)
-      ? Array.from(new Set(obj.unlockedBossRelics.filter((r): r is string => typeof r === 'string' && r.length > 0)))
-      : [],
+    gearAffixes: sanitizeAffixes(obj.gearAffixes),
+    unlockedBossRelics,
     activeBossRelicId:
-      typeof obj.activeBossRelicId === 'string' && Array.isArray(obj.unlockedBossRelics) && obj.unlockedBossRelics.includes(obj.activeBossRelicId)
+      typeof obj.activeBossRelicId === 'string' && unlockedBossRelics.includes(obj.activeBossRelicId)
         ? obj.activeBossRelicId
         : null,
     petLevels:
       obj.petLevels && typeof obj.petLevels === 'object'
         ? Object.fromEntries(
             Object.entries(obj.petLevels)
-              .filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
+              .filter(([k, v]) => isSafeKey(k) && typeof v === 'number' && Number.isFinite(v))
               .map(([k, v]) => [k, Math.max(1, Math.min(MAX_PET_LEVEL, Math.floor(v)))]),
           )
         : { 'pet-squirrel': 1 },
@@ -225,7 +319,7 @@ function sanitizeSave(raw: unknown): GameSave {
       obj.monsterKills && typeof obj.monsterKills === 'object'
         ? Object.fromEntries(
             Object.entries(obj.monsterKills)
-              .filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
+              .filter(([k, v]) => isSafeKey(k) && typeof v === 'number' && Number.isFinite(v))
               .map(([k, v]) => [k, Math.max(0, Math.floor(v))]),
           )
         : {},
@@ -236,17 +330,19 @@ function sanitizeSave(raw: unknown): GameSave {
       obj.dailyState && obj.dailyState.dateKey === getTodayKey() && Array.isArray(obj.dailyState.questIds)
         ? {
             dateKey: obj.dailyState.dateKey,
-            questIds: obj.dailyState.questIds,
+            questIds: obj.dailyState.questIds.filter((id): id is string => typeof id === 'string' && id.length > 0),
             progress: {
-              kills: obj.dailyState.progress?.kills ?? 0,
-              resonance: obj.dailyState.progress?.resonance ?? 0,
-              elites: obj.dailyState.progress?.elites ?? 0,
-              combo: obj.dailyState.progress?.combo ?? 0,
-              bosses: obj.dailyState.progress?.bosses ?? 0,
-              bonus: obj.dailyState.progress?.bonus ?? 0,
-              tower: obj.dailyState.progress?.tower ?? 0,
+              kills: toNonNegInt(obj.dailyState.progress?.kills),
+              resonance: toNonNegInt(obj.dailyState.progress?.resonance),
+              elites: toNonNegInt(obj.dailyState.progress?.elites),
+              combo: toNonNegInt(obj.dailyState.progress?.combo),
+              bosses: toNonNegInt(obj.dailyState.progress?.bosses),
+              bonus: toNonNegInt(obj.dailyState.progress?.bonus),
+              tower: toNonNegInt(obj.dailyState.progress?.tower),
             },
-            claimedIds: Array.isArray(obj.dailyState.claimedIds) ? obj.dailyState.claimedIds : [],
+            claimedIds: Array.isArray(obj.dailyState.claimedIds)
+              ? Array.from(new Set(obj.dailyState.claimedIds.filter((id): id is string => typeof id === 'string' && id.length > 0)))
+              : [],
           }
         : createDailyState(getTodayKey()),
     skillLevels:

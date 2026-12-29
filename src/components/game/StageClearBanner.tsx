@@ -9,13 +9,20 @@ import {
   Volume2,
   Sparkles,
   Coins,
+  Download,
+  Shield,
+  Flame,
 } from 'lucide-react';
-import type { StageSummary } from '../../game/types';
+import { JOB_SPRITE_URLS } from '../../game/assets';
+import { exportBattlePosterPng } from '../../game/poster';
+import type { GameSave, JobId, StageSummary } from '../../game/types';
 
 interface StageClearBannerProps {
   summary: StageSummary;
+  save: GameSave;
+  jobId: JobId;
   onNextStage: (stageId: string) => void;
-  onEnterTower: (floor: number) => void;
+  onEnterTower: (floor: number, riskMode?: boolean) => void;
   onRetry: () => void;
   onOpenWorldMap: () => void;
   onEnterTown: () => void;
@@ -25,6 +32,8 @@ interface StageClearBannerProps {
 
 export const StageClearBanner: React.FC<StageClearBannerProps> = ({
   summary,
+  save,
+  jobId,
   onNextStage,
   onEnterTower,
   onRetry,
@@ -35,27 +44,58 @@ export const StageClearBanner: React.FC<StageClearBannerProps> = ({
 }) => {
   const win = summary.victory;
 
+  const rank = summary.styleRank ?? (win ? 'A' : 'D');
+  const rankColor =
+    rank === 'SSS'
+      ? 'text-fuchsia-300'
+      : rank === 'SS'
+        ? 'text-rose-300'
+        : rank === 'S'
+          ? 'text-amber-300'
+          : rank === 'A'
+            ? 'text-orange-300'
+            : 'text-sky-200';
+
   return (
     <div className="pointer-events-auto fixed inset-0 z-35 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[88dvh] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-2xl border border-amber-200/30 bg-slate-900/95 p-5 text-slate-100 shadow-2xl">
-        {/* Title */}
-        <div className="flex flex-col items-center gap-1.5 text-center">
-          <div
-            className={`flex h-12 w-12 items-center justify-center rounded-2xl border ${
-              win
-                ? 'border-amber-300/60 bg-amber-400/20 text-amber-300'
-                : 'border-rose-400/50 bg-rose-500/20 text-rose-300'
-            }`}
-          >
-            {win ? <Trophy className="h-6 w-6" /> : <Skull className="h-6 w-6" />}
+      <div className="flex max-h-[88dvh] w-full max-w-lg flex-col gap-4 overflow-y-auto rounded-2xl border border-amber-200/35 bg-gradient-to-b from-slate-900 via-slate-900 to-slate-950 p-5 text-slate-100 shadow-2xl">
+        {/* Battle Poster Header */}
+        <div className="relative flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-950/70 p-3.5">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-16 w-16 shrink-0 items-end justify-center overflow-hidden rounded-xl border border-amber-300/35 bg-gradient-to-b from-amber-400/15 to-slate-900/90 p-1">
+              <img
+                src={JOB_SPRITE_URLS[jobId]}
+                alt=""
+                className="h-full w-full object-contain drop-shadow"
+              />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-[10px] font-bold tracking-[0.2em] text-amber-300/90">
+                {win ? <Trophy className="h-3.5 w-3.5" /> : <Skull className="h-3.5 w-3.5 text-rose-300" />}
+                {summary.isNewSpeedRecord ? 'NEW SPEED RECORD!' : win ? 'STAGE CLEAR POSTER' : 'RUN OVER'}
+              </div>
+              <h2 className="mt-0.5 truncate text-xl font-black text-white">
+                {win ? (summary.stageId === 'jump-quest' ? '云端登顶！' : '关卡突破！') : '惜败撤退'}
+              </h2>
+              <p className="truncate text-xs text-slate-400">
+                {summary.stageName}
+                {summary.clearTimeSec ? ` · 用时 ${summary.clearTimeSec}s` : ''}
+                {summary.isFirstClear ? ' · 首通加成' : ''}
+                {summary.towerRiskMode ? ' · 祭坛 RISK ×2' : ''}
+                {summary.isDailyRun && (summary.dailyStreak ?? 0) > 0
+                  ? ` · 每日连胜 ${summary.dailyStreak} 天`
+                  : ''}
+              </p>
+            </div>
           </div>
-          <h2 className="text-2xl font-bold text-white">
-            {win ? '关卡突破！' : '惜败撤退'}
-          </h2>
-          <p className="text-xs text-slate-400">
-            {summary.stageName}
-            {summary.isFirstClear ? ' · 首次通关奖励加成' : ''}
-          </p>
+          {win && (
+            <div className="flex shrink-0 flex-col items-center px-2">
+              <span className="text-[9px] font-bold tracking-widest text-slate-400">RANK</span>
+              <span className={`text-4xl font-black italic leading-none drop-shadow ${rankColor}`}>
+                {rank}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Stat Grid */}
@@ -79,9 +119,13 @@ export const StageClearBanner: React.FC<StageClearBannerProps> = ({
             </div>
           </div>
           <div className="rounded-xl border border-white/10 bg-slate-950/70 p-2.5 text-center">
-            <div className="text-[10px] text-slate-400">词魂共鸣</div>
+            <div className="text-[10px] text-slate-400">
+              {summary.stageId === 'jump-quest' ? '最佳速通' : '闪避 / 觉醒'}
+            </div>
             <div className="mt-0.5 text-sm font-bold tabular-nums text-indigo-300">
-              {summary.resonanceHits} 次
+              {summary.stageId === 'jump-quest'
+                ? `${summary.bestJumpQuestSec ?? summary.clearTimeSec ?? '--'}s`
+                : `${summary.dodgeCounters ?? 0} / ${summary.resonanceHits}`}
             </div>
           </div>
         </div>
@@ -126,7 +170,7 @@ export const StageClearBanner: React.FC<StageClearBannerProps> = ({
         {summary.wordsMasteredInStage.length > 0 && (
           <div className="flex flex-col gap-1.5">
             <div className="text-xs font-semibold text-slate-300">
-              本关顺手记住的词魂（{summary.wordsMasteredInStage.length}）
+              战利品 · 顺手解锁 {summary.wordsMasteredInStage.length} 个词魂
             </div>
             <div className="max-h-36 space-y-1 overflow-y-auto rounded-xl border border-white/10 bg-slate-950/60 p-2">
               {summary.wordsMasteredInStage.map((w) => (
@@ -154,14 +198,30 @@ export const StageClearBanner: React.FC<StageClearBannerProps> = ({
         {/* Action Buttons */}
         <div className="grid grid-cols-2 gap-2">
           {win && summary.isTowerFloor && summary.towerFloor ? (
-            <button
-              type="button"
-              onClick={() => onEnterTower(summary.towerFloor! + 1)}
-              className="col-span-2 flex h-11 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-400 to-cyan-400 text-sm font-bold text-slate-950 transition hover:from-sky-300 hover:to-cyan-300"
-            >
-              继续攀登第 {summary.towerFloor + 1} 层
-              <ArrowRight className="h-4 w-4" />
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => onEnterTower(summary.towerFloor! + 1, false)}
+                className="flex h-12 flex-col items-center justify-center rounded-xl bg-gradient-to-r from-sky-400 to-cyan-400 px-2 text-slate-950 transition hover:from-sky-300 hover:to-cyan-300"
+              >
+                <span className="flex items-center gap-1 text-xs font-black">
+                  <Shield className="h-3.5 w-3.5" />
+                  稳妥补给门 F{summary.towerFloor + 1}
+                </span>
+                <span className="text-[10px] font-semibold opacity-80">满血稳攀</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onEnterTower(summary.towerFloor! + 1, true)}
+                className="flex h-12 flex-col items-center justify-center rounded-xl bg-gradient-to-r from-fuchsia-500 to-amber-500 px-2 text-white transition hover:from-fuchsia-400 hover:to-amber-400"
+              >
+                <span className="flex items-center gap-1 text-xs font-black">
+                  <Flame className="h-3.5 w-3.5" />
+                  赌命祭坛门 F{summary.towerFloor + 1}
+                </span>
+                <span className="text-[10px] font-bold text-amber-100">满能开局 · 奖 ×2</span>
+              </button>
+            </>
           ) : win && summary.nextStageId ? (
             <button
               type="button"
@@ -181,6 +241,14 @@ export const StageClearBanner: React.FC<StageClearBannerProps> = ({
               再战一次
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => exportBattlePosterPng(summary, save)}
+            className="col-span-2 flex h-10 items-center justify-center gap-1.5 rounded-xl border border-amber-300/45 bg-amber-400/15 text-xs font-bold text-amber-100 transition hover:bg-amber-400/25"
+          >
+            <Download className="h-3.5 w-3.5 text-amber-300" />
+            保存战绩海报 PNG（可晒抖音/群聊）
+          </button>
           <button
             type="button"
             onClick={onOpenWorldMap}

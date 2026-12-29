@@ -1,6 +1,6 @@
 {
   "name": "奇幻大陆 · 初中英语冒险",
-  "description": "面向 2024 新版人教版初中英语（七至九年级）的奇幻萌宠闯关背单词与句型冒险游戏，支持世界大地图探索、五层护盾要塞挑战、错题本复习与 GitHub 教材同步。",
+  "description": "大学奇幻学院风 CET-6 六级核心词汇闯关冒险游戏：7 大主题浮岛 132 关、收录 2562 个核心词条、四职业三态手绘动作、词魂共振星落、五层护盾 Boss 战、60 秒考前冲刺与本地错题本复习，纯离线静态运行。",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

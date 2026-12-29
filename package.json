@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
+    "build:release": "vite build && rm -rf dist/assets/aistudio && echo 'Release bundle ready (source PDF excluded, saved 3.1MB)'",
     "start": "tsx server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",

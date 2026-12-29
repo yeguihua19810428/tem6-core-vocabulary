@@ -9,13 +9,18 @@ import {
   Play,
   Sparkles,
   BookOpen,
+  Flame,
 } from 'lucide-react';
 import { JOB_ORDER, JOBS } from '../../game/data';
+import { getTodayKey } from '../../game/systems';
+import { JOB_SPRITE_URLS, TITLE_HERO_URL } from '../../game/assets';
 import type { GameSave, JobId } from '../../game/types';
 
 interface TitleScreenProps {
   save: GameSave;
   onStart: (job: JobId, playerName: string) => void;
+  onOpenSprint: () => void;
+  onEnterDailyRun: () => void;
   onToggleAudio: (key: 'bgm' | 'sfx' | 'autoSpeak') => void;
 }
 
@@ -29,10 +34,16 @@ const JOB_ICONS: Record<JobId, React.ComponentType<{ className?: string }>> = {
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   save,
   onStart,
+  onOpenSprint,
+  onEnterDailyRun,
   onToggleAudio,
 }) => {
+  const dailyDone = save.lastDailyClearDate === getTodayKey();
   const [selectedJob, setSelectedJob] = useState<JobId>(save.job);
   const [playerName, setPlayerName] = useState<string>(save.playerName || '星旅者');
+
+  const [heroLoaded, setHeroLoaded] = useState(true);
+  const [portraitFailed, setPortraitFailed] = useState<Partial<Record<JobId, boolean>>>({});
 
   const activeJob = JOBS[selectedJob];
 
@@ -43,9 +54,22 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   };
 
   return (
-    <div className="pointer-events-auto absolute inset-0 z-20 flex flex-col items-center justify-center bg-gradient-to-b from-slate-950/35 via-slate-950/55 to-slate-950/85 px-4 py-6">
+    <div className="pointer-events-auto absolute inset-0 z-20 flex flex-col items-center justify-center overflow-hidden bg-gradient-to-b from-sky-900 via-slate-900 to-slate-950 px-4 py-6">
+      {/* Full-bleed illustrated key art backdrop */}
+      {heroLoaded && (
+        <img
+          src={TITLE_HERO_URL}
+          alt="星象浮岛全景插画"
+          referrerPolicy="no-referrer"
+          onError={() => setHeroLoaded(false)}
+          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center"
+        />
+      )}
+      {/* Measured scrim for crisp WCAG AA contrast over sunlit illustration */}
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-slate-950/45 via-slate-950/35 to-slate-950/80" />
+
       {/* Top-right audio toggles */}
-      <div className="absolute right-4 top-4 flex items-center gap-2">
+      <div className="absolute right-4 top-4 z-10 flex items-center gap-2">
         <button
           type="button"
           onClick={() => onToggleAudio('bgm')}
@@ -87,7 +111,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       {/* Main title & job cards */}
       <form
         onSubmit={handleSubmit}
-        className="flex w-full max-w-4xl flex-col items-center gap-5"
+        className="relative z-10 flex w-full max-w-4xl flex-col items-center gap-5"
       >
         <div className="flex flex-col items-center gap-2 text-center">
           <div className="flex items-center gap-2 text-xs font-medium tracking-[0.25em] text-amber-300/90">
@@ -120,14 +144,29 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     : 'border-slate-700/70 bg-slate-950/75 hover:border-slate-500/80 hover:bg-slate-900/80'
                 }`}
               >
-                <div className="flex w-full items-center justify-between">
+                <div className="flex w-full items-center justify-between gap-2">
                   <span
-                    className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/15"
-                    style={{ backgroundColor: `${job.primaryColor}33`, color: job.accentColor }}
+                    className="flex h-16 w-16 shrink-0 items-end justify-center overflow-hidden rounded-xl border border-white/20 p-1"
+                    style={{
+                      background: `radial-gradient(circle at 50% 65%, ${job.accentColor}40, ${job.primaryColor}22 70%, rgba(15,23,42,0.45))`,
+                      color: job.accentColor,
+                    }}
                   >
-                    <Icon className="h-5 w-5" />
+                    {!portraitFailed[jobId] ? (
+                      <img
+                        src={JOB_SPRITE_URLS[jobId]}
+                        alt={job.name}
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setPortraitFailed((prev) => ({ ...prev, [jobId]: true }))
+                        }
+                        className="h-full w-full object-contain drop-shadow-[0_4px_8px_rgba(15,23,42,0.65)] transition-transform duration-150 group-hover:scale-110"
+                      />
+                    ) : (
+                      <Icon className="h-7 w-7 self-center" />
+                    )}
                   </span>
-                  <span className="text-[11px] font-medium text-slate-400">
+                  <span className="self-start text-[11px] font-medium text-slate-300/80">
                     {job.englishTag}
                   </span>
                 </div>
@@ -190,6 +229,26 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               />
             </label>
             <button
+              type="button"
+              onClick={onEnterDailyRun}
+              className={`flex h-11 items-center justify-center gap-1.5 rounded-lg border px-3.5 text-xs font-bold whitespace-nowrap shrink-0 transition ${
+                dailyDone
+                  ? 'border-emerald-300/45 bg-emerald-950/65 text-emerald-100 hover:bg-emerald-900/60'
+                  : 'border-fuchsia-300/55 bg-fuchsia-950/75 text-fuchsia-100 hover:bg-fuchsia-900/70'
+              }`}
+            >
+              <Flame className={`h-3.5 w-3.5 ${dailyDone ? 'text-emerald-300' : 'text-amber-300'}`} />
+              {dailyDone ? `每日已通${save.dailyStreak ? `·${save.dailyStreak}天` : ''}` : '每日挑战'}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenSprint}
+              className="flex h-11 items-center justify-center gap-1.5 rounded-lg border border-sky-300/50 bg-sky-950/75 px-4 text-xs font-bold text-sky-100 whitespace-nowrap shrink-0 transition hover:border-sky-300 hover:bg-sky-900/70"
+            >
+              <Zap className="h-3.5 w-3.5 text-sky-300" />
+              星渊狂飙 60s
+            </button>
+            <button
               type="submit"
               className="flex h-11 items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-amber-400 to-amber-500 px-6 text-sm font-bold text-slate-950 whitespace-nowrap shrink-0 shadow-[0_6px_20px_rgba(245,158,11,0.35)] transition hover:from-amber-300 hover:to-amber-400 active:scale-[0.98]"
             >
@@ -206,7 +265,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               当前存档：Lv.{save.level} {JOBS[save.job].tiers[save.jobTier].title} · 通关 {save.clearedStageIds.length}/132 关 · 金币 {save.coins}
             </span>
           )}
-          <span>操作：WASD/方向键 移动攀爬 · 空格 跳跃/二段跳 · J/Z 普攻 · X/C/V 技能 · 1/2/3 词魂共鸣</span>
+          <span>操作：WASD/方向键 移动 · 空格 二段跳 · Shift 极限闪避 · J/Z 普攻 · X/C/V 技能 · 满能 1/2/3 星落觉醒</span>
         </div>
       </form>
     </div>

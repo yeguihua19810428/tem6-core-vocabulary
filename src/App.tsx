@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { TitleScreen } from './components/game/TitleScreen';
 import { GameHud } from './components/game/GameHud';
@@ -16,7 +16,9 @@ import type {
   InputState,
   JobId,
   NpcModalType,
+  PlayerTitleId,
   PotionId,
+  TrailSkinId,
 } from './game/types';
 
 function GameShell() {
@@ -31,6 +33,7 @@ function GameShell() {
   const [inventoryInitialTab, setInventoryInitialTab] = useState<InventoryTab>('gear');
   const [progressionOpen, setProgressionOpen] = useState(false);
   const [npcModal, setNpcModal] = useState<NpcModalType>(null);
+  const [codexInitialTab, setCodexInitialTab] = useState<'codex' | 'mistakes' | 'sprint'>('codex');
 
   const syncSave = useCallback(() => {
     const engine = engineRef.current;
@@ -53,10 +56,13 @@ function GameShell() {
         if (!modal) return;
         setWorldMapOpen(false);
         setInventoryOpen(false);
+        setProgressionOpen(false);
+        setCodexInitialTab('codex');
         setNpcModal(modal);
       },
       onOpenWorldMap: () => {
         setInventoryOpen(false);
+        setProgressionOpen(false);
         setNpcModal(null);
         setWorldMapOpen(true);
       },
@@ -103,6 +109,7 @@ function GameShell() {
     (job: JobId, playerName: string) => {
       const engine = engineRef.current;
       if (!engine) return;
+      pausedByModalRef.current = false;
       closeAllModals();
       engine.startNewOrContinue(job, playerName);
       syncSave();
@@ -240,14 +247,44 @@ function GameShell() {
   }, [closeAllModals, syncSave]);
 
   const handleEnterTower = useCallback(
-    (floor: number) => {
+    (floor: number, riskMode = false) => {
       const engine = engineRef.current;
       if (!engine) return;
       pausedByModalRef.current = false;
       closeAllModals();
-      void engine.enterTower(floor).then(() => syncSave());
+      void engine.enterTower(floor, riskMode).then(() => syncSave());
     },
     [closeAllModals, syncSave],
+  );
+
+  const handleEnterDailyRun = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    pausedByModalRef.current = false;
+    closeAllModals();
+    void engine.enterDailyRun().then(() => syncSave());
+  }, [closeAllModals, syncSave]);
+
+  const handleBuyOrEquipTrail = useCallback(
+    (id: TrailSkinId) => {
+      const engine = engineRef.current;
+      if (!engine) return { ok: false, message: '引擎未就绪' };
+      const res = engine.buyOrEquipTrail(id);
+      syncSave();
+      return res;
+    },
+    [syncSave],
+  );
+
+  const handleSelectTitle = useCallback(
+    (id: PlayerTitleId) => {
+      const engine = engineRef.current;
+      if (!engine) return { ok: false, message: '引擎未就绪' };
+      const res = engine.selectTitle(id);
+      syncSave();
+      return res;
+    },
+    [syncSave],
   );
 
   const handleEnhanceGear = useCallback(
@@ -384,6 +421,21 @@ function GameShell() {
     engineRef.current?.triggerInteract();
   }, []);
 
+  const handlePickRunBuff = useCallback((idx: number) => {
+    engineRef.current?.pickRunBuff(idx);
+    syncSave();
+  }, [syncSave]);
+
+  const handleResolveGamble = useCallback((idx: number) => {
+    engineRef.current?.resolveChestGamble(idx);
+    syncSave();
+  }, [syncSave]);
+
+  const handleSkipGamble = useCallback(() => {
+    engineRef.current?.skipChestGamble();
+    syncSave();
+  }, [syncSave]);
+
   const handleTouchInput = useCallback(
     (key: keyof InputState, pressed: boolean) => {
       engineRef.current?.setTouchInput(key, pressed);
@@ -411,7 +463,7 @@ function GameShell() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }, [save]);
 
   const handleImportSave = useCallback(
@@ -440,6 +492,11 @@ function GameShell() {
         <TitleScreen
           save={save}
           onStart={handleStart}
+          onOpenSprint={() => {
+            setCodexInitialTab('sprint');
+            setNpcModal('codex');
+          }}
+          onEnterDailyRun={handleEnterDailyRun}
           onToggleAudio={handleToggleAudio}
         />
       )}
@@ -450,6 +507,7 @@ function GameShell() {
           save={save}
           onOpenWorldMap={() => {
             setInventoryOpen(false);
+            setProgressionOpen(false);
             setNpcModal(null);
             setWorldMapOpen(true);
           }}
@@ -470,6 +528,7 @@ function GameShell() {
             setWorldMapOpen(false);
             setInventoryOpen(false);
             setProgressionOpen(false);
+            setCodexInitialTab('codex');
             setNpcModal('codex');
           }}
           onEnterTown={handleEnterTown}
@@ -478,6 +537,9 @@ function GameShell() {
           onToggleAudio={handleToggleAudio}
           onUsePotion={handleUsePotion}
           onAnswerChallenge={handleAnswerChallenge}
+          onPickRunBuff={handlePickRunBuff}
+          onResolveGamble={handleResolveGamble}
+          onSkipGamble={handleSkipGamble}
           onSpeakWord={handleSpeakWord}
           onInteract={handleInteract}
           onTriggerPetSkill={handleTriggerPetSkill}
@@ -490,6 +552,8 @@ function GameShell() {
       {(screen === 'STAGE_CLEAR' || screen === 'GAME_OVER') && hud?.summary && (
         <StageClearBanner
           summary={hud.summary}
+          save={save}
+          jobId={save.job}
           onNextStage={(stageId) => handleEnterStage(stageId)}
           onEnterTower={handleEnterTower}
           onRetry={() => {
@@ -525,6 +589,7 @@ function GameShell() {
           onEnterStage={handleEnterStage}
           onEnterTower={handleEnterTower}
           onEnterJumpQuest={handleEnterJumpQuest}
+          onEnterDailyRun={handleEnterDailyRun}
         />
       )}
 
@@ -544,6 +609,8 @@ function GameShell() {
           onUpgradeSkill={handleUpgradeSkill}
           onUpgradePassive={handleUpgradePassive}
           onResetSkillPoints={handleResetSkillPoints}
+          onBuyOrEquipTrail={handleBuyOrEquipTrail}
+          onSelectTitle={handleSelectTitle}
           onImportSave={handleImportSave}
           onExportSave={handleExportSave}
         />
@@ -577,6 +644,7 @@ function GameShell() {
       {npcModal === 'codex' && (
         <CodexModal
           save={save}
+          initialTab={codexInitialTab}
           onClose={() => setNpcModal(null)}
           onSpeakWord={(word) => handleSpeakWord(word)}
         />

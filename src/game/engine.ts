@@ -4,7 +4,7 @@ import {
   loadUnitById,
 } from '../data';
 import type { VocabItem } from '../types';
-import { rpgAudio } from './audio';
+import { rpgAudio, shouldWarnMissingTts, speakWord as playWordTts } from './audio';
 import {
   BIOMES,
   canAdvanceJob,
@@ -56,11 +56,19 @@ import {
   recordWordResult,
   resetSave,
 } from './storage';
+import {
+  getPlayerTitle,
+  getTrailSkin,
+  loadSprintBestScore,
+} from './cosmetics';
 import type {
   BossShieldState,
+  ChestGambleState,
   ComputedStats,
   DailyQuestDef,
+  DelayedBomb,
   EliteAffix,
+  ExplosiveBarrel,
   FloatingText,
   GameSave,
   GameScreenState,
@@ -73,14 +81,46 @@ import type {
   NpcEntity,
   Particle,
   PlayerState,
+  PlayerTitleId,
   Portal,
   PotionId,
   Projectile,
-  RuneOrb,
+  RogueliteBuffOption,
+  RunBuffId,
   SlashEffect,
   StageSummary,
+  StyleRank,
+  TrailSkinId,
   WordChallenge,
 } from './types';
+
+function computeStyleRank(combo: number): { rank: StyleRank; tag: string } {
+  if (combo >= 50) return { rank: 'SSS', tag: 'MYTHIC' };
+  if (combo >= 35) return { rank: 'SS', tag: 'STELLAR' };
+  if (combo >= 24) return { rank: 'S', tag: 'GODLIKE' };
+  if (combo >= 16) return { rank: 'A', tag: 'BLAZING' };
+  if (combo >= 10) return { rank: 'B', tag: 'SAVAGE' };
+  if (combo >= 5) return { rank: 'C', tag: 'CRISP' };
+  return { rank: 'D', tag: 'DASH' };
+}
+
+const RUN_BUFF_POOL: Array<{ id: RunBuffId; title: string; desc: string; accent: string; isMechanic?: boolean }> = [
+  { id: 'atk', title: 'ATK +20%', desc: '本局全伤害提升 20%', accent: '#F87171' },
+  { id: 'crit', title: 'CRIT +18%', desc: '本局暴击率提升 18%', accent: '#FBBF24' },
+  { id: 'speed', title: 'HASTE +18%', desc: '本局移速与攻速 +18%', accent: '#34D399' },
+  { id: 'lifesteal', title: 'LEECH +6', desc: '本局暴击回复 6 点生命', accent: '#FB7185' },
+  { id: 'cdr', title: 'CHARGE +35%', desc: '本局星落觉醒充能加速', accent: '#38BDF8' },
+  { id: 'fever', title: 'FEVER +40%', desc: '本局无双怒气积攒 +40%', accent: '#FB923C' },
+  { id: 'heal', title: 'VITAL +40%', desc: '立刻回复 40% 生命与法力', accent: '#4ADE80' },
+  { id: 'bossDmg', title: 'SLAYER +30%', desc: '对精英/首领伤害 +30%', accent: '#C084FC' },
+  // V2.5 Mechanic-changing buildcraft cards (2+ active triggers SYNERGY!)
+  { id: 'feather', title: 'HOMING FEATHER', desc: '普攻额外射出跟踪星羽', accent: '#5EEAD4', isMechanic: true },
+  { id: 'bomb', title: 'DASH BOMB', desc: '闪避原地留延时爆弹', accent: '#FB923C', isMechanic: true },
+  { id: 'chain', title: 'ARC LIGHTNING', desc: '暴击闪电链弹射 2 敌', accent: '#7DD3FC', isMechanic: true },
+  { id: 'echo', title: 'MIRROR ECHO', desc: 'S级连击额外释放星波', accent: '#E879F9', isMechanic: true },
+];
+
+const MECHANIC_BUFF_IDS: RunBuffId[] = ['feather', 'bomb', 'chain', 'echo'];
 
 const GRAVITY = 1520;
 const MAX_FALL = 880;
@@ -189,6 +229,8 @@ export class MapleVocabEngine {
   private shakeTime = 0;
   private shakePower = 0;
   private hitstopTimer = 0;
+  private screenFlashAlpha = 0;
+  private screenFlashColor = '#FEF08A';
 
   private kills = 0;
   private stageExpGained = 0;
@@ -199,6 +241,21 @@ export class MapleVocabEngine {
   private stageResonanceHits = 0;
   private stageMaxCombo = 0;
   private stageLeveledUp = false;
+  private stageElapsed = 0;
+  private resonanceCharge = 0;
+  private dodgeCounters = 0;
+  private runBuffs: Partial<Record<RunBuffId, number>> = {};
+  private buffChoice: RogueliteBuffOption[] | null = null;
+  private nextBuffKillMilestone = 6;
+  private gamble: ChestGambleState | null = null;
+  private mapLoadSeq = 0;
+  private delayedBombs: DelayedBomb[] = [];
+  private zoomScale = 1;
+  private bossIntroTimer = 0;
+  private bossIntroData: { name: string; title: string; englishTag: string } | null = null;
+  private ultBannerTimer = 0;
+  private ultBannerData: { word: string; meaning: string; accent: string } | null = null;
+  private towerRiskMode = false;
   private wordStreak = 0;
   private combo = 0;
   private comboTimer = 0;
@@ -258,6 +315,7 @@ export class MapleVocabEngine {
   private boundKeyDown: (e: KeyboardEvent) => void;
   private boundKeyUp: (e: KeyboardEvent) => void;
   private boundResize: () => void;
+  private boundBlur: () => void;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -293,10 +351,12 @@ export class MapleVocabEngine {
     this.boundKeyDown = this.handleKeyDown.bind(this);
     this.boundKeyUp = this.handleKeyUp.bind(this);
     this.boundResize = this.handleResize.bind(this);
+    this.boundBlur = () => this.clearInputs();
 
     window.addEventListener('keydown', this.boundKeyDown, { passive: false });
     window.addEventListener('keyup', this.boundKeyUp);
     window.addEventListener('resize', this.boundResize);
+    window.addEventListener('blur', this.boundBlur);
 
     this.handleResize();
     this.emitHud();
@@ -348,11 +408,18 @@ export class MapleVocabEngine {
   }
 
   public enterTown(): void {
+    this.mapLoadSeq += 1;
     rpgAudio.unlock();
     this.map = generateTownMap();
     this.save.lastMapId = 'town';
     this.stageWords = [];
     this.activeChallenge = null;
+    this.buffChoice = null;
+    this.gamble = null;
+    this.runBuffs = {};
+    this.resonanceCharge = 0;
+    this.dodgeCounters = 0;
+    this.stageElapsed = 0;
     this.monsters = [];
     this.projectiles = [];
     this.slashes = [];
@@ -375,12 +442,13 @@ export class MapleVocabEngine {
     this.summary = null;
     this.combo = 0;
     this.persistNow();
-    rpgAudio.startBgm(true);
+    rpgAudio.setBiomeBgm(this.map.biomeId);
     this.showToast('回到星语村，生命与法力已回满', 'green');
     this.emitHud();
   }
 
   public async enterStage(stageId: string): Promise<void> {
+    const seq = ++this.mapLoadSeq;
     rpgAudio.unlock();
     const summary = BUILTIN_UNIT_SUMMARIES.find((u) => u.id === stageId);
     if (!summary) {
@@ -388,6 +456,7 @@ export class MapleVocabEngine {
       return;
     }
     const unit = await loadUnitById(stageId);
+    if (seq !== this.mapLoadSeq) return;
     this.map = generateStageMap(summary);
     this.save.lastMapId = stageId;
     this.stageWords = unit?.words ? [...unit.words].sort(() => Math.random() - 0.5) : [...this.globalFallbackWords];
@@ -395,7 +464,14 @@ export class MapleVocabEngine {
     this.wordsClearedInStage = new Set();
     this.wordsMasteredObjs = [];
     this.activeChallenge = null;
-    this.challengeCooldown = 1.1;
+    this.challengeCooldown = 1.6;
+    this.resonanceCharge = summary.stageNumber % 10 === 0 ? 45 : 28;
+    this.dodgeCounters = 0;
+    this.stageElapsed = 0;
+    this.runBuffs = {};
+    this.buffChoice = null;
+    this.gamble = null;
+    this.nextBuffKillMilestone = 6;
 
     this.monsters = [];
     this.projectiles = [];
@@ -403,6 +479,13 @@ export class MapleVocabEngine {
     this.drops = [];
     this.floatingTexts = [];
     this.particles = [];
+    this.delayedBombs = [];
+    this.zoomScale = 1;
+    this.bossIntroTimer = 0;
+    this.bossIntroData = null;
+    this.ultBannerTimer = 0;
+    this.ultBannerData = null;
+    this.towerRiskMode = false;
     this.resetBossShield();
     this.bonusPortalSpawned = false;
     this.bonusRoomEntered = false;
@@ -426,6 +509,7 @@ export class MapleVocabEngine {
     this.save.hp = Math.min(this.stats.maxHp, Math.max(Math.round(this.stats.maxHp * 0.7), this.save.hp));
     this.save.mp = Math.min(this.stats.maxMp, Math.max(Math.round(this.stats.maxMp * 0.65), this.save.mp));
 
+    this.spawnStageToys();
     this.player = this.createPlayerState(this.map.spawnX, this.map.spawnY);
     this.petVisual = this.createPetVisual();
     this.initAmbient();
@@ -434,22 +518,29 @@ export class MapleVocabEngine {
 
     this.screen = 'PLAYING';
     this.persistNow();
-    rpgAudio.startBgm(false);
+    rpgAudio.setBiomeBgm(this.map.biomeId);
     rpgAudio.playPortal();
     this.showToast(
       this.map.isBossStage
-        ? `首领关卡：${this.map.name} · 击破护盾暴击领主！`
-        : `${this.map.name} · 击杀与答题共鸣双倍爽感！`,
+        ? `首领战：${this.map.name} · 跳跃挥斩符文球破盾！`
+        : `${this.map.name} · ↑+J挑飞 · ↓+J下砸 · 闪避取消后摇`,
       this.map.isBossStage ? 'amber' : 'sky',
     );
     this.emitHud();
   }
 
   public enterJumpQuest(): void {
+    this.mapLoadSeq += 1;
     rpgAudio.unlock();
     this.map = generateJumpQuestMap();
     this.stageWords = [];
     this.activeChallenge = null;
+    this.buffChoice = null;
+    this.gamble = null;
+    this.runBuffs = {};
+    this.resonanceCharge = 0;
+    this.dodgeCounters = 0;
+    this.stageElapsed = 0;
     this.monsters = [];
     this.projectiles = [];
     this.slashes = [];
@@ -475,24 +566,52 @@ export class MapleVocabEngine {
     this.centerCameraImmediate();
     this.screen = 'PLAYING';
     this.summary = null;
-    rpgAudio.startBgm(true);
+    rpgAudio.setBiomeBgm(this.map.biomeId);
     rpgAudio.playPortal();
-    this.showToast('☁ 进入「云端跳跳乐秘境」！45 秒内善用弹簧菇与上升气流登顶领奖！', 'sky');
+    this.showToast('☁ 云端跳跳乐冲刺！45 秒内登顶刷新最快纪录！', 'sky');
     this.emitHud();
   }
 
-  public async enterTower(startFloor = 1): Promise<void> {
+  public async enterDailyRun(): Promise<void> {
+    const todayKey = getTodayKey();
+    let hash = 0;
+    for (let i = 0; i < todayKey.length; i++) {
+      hash = (hash * 31 + todayKey.charCodeAt(i)) >>> 0;
+    }
+    const nonTown = BUILTIN_UNIT_SUMMARIES;
+    const picked = nonTown[hash % nonTown.length];
+    if (!picked) return;
+    await this.enterStage(picked.id);
+    this.map.isDailyRun = true;
+    this.map.name = `每日挑战 · ${this.map.name}`;
+    this.resonanceCharge = 50;
+    this.showToast(`🔥 每日挑战（${todayKey}）· 通关延续连胜并享双倍奖励！`, 'gold');
+    this.emitHud();
+  }
+
+  public async enterTower(startFloor = 1, riskMode = false): Promise<void> {
+    const seq = ++this.mapLoadSeq;
     rpgAudio.unlock();
     const floor = Math.max(1, Math.floor(startFloor));
     const wordUnitId = BUILTIN_UNIT_SUMMARIES[(floor - 1) % BUILTIN_UNIT_SUMMARIES.length]?.id ?? 'c1-s1';
     const unit = await loadUnitById(wordUnitId);
+    if (seq !== this.mapLoadSeq) return;
     this.map = generateTowerFloorMap(floor);
+    this.towerRiskMode = riskMode;
+    this.map.towerRiskMode = riskMode;
     this.stageWords = unit?.words ? [...unit.words].sort(() => Math.random() - 0.5) : [...this.globalFallbackWords];
     this.wordCursor = 0;
     this.wordsClearedInStage = new Set();
     this.wordsMasteredObjs = [];
     this.activeChallenge = null;
-    this.challengeCooldown = 1.0;
+    this.challengeCooldown = 1.6;
+    this.resonanceCharge = riskMode ? 100 : 35;
+    this.dodgeCounters = 0;
+    this.stageElapsed = 0;
+    this.runBuffs = {};
+    this.buffChoice = null;
+    this.gamble = null;
+    this.nextBuffKillMilestone = 5;
 
     this.monsters = [];
     this.projectiles = [];
@@ -500,6 +619,12 @@ export class MapleVocabEngine {
     this.drops = [];
     this.floatingTexts = [];
     this.particles = [];
+    this.delayedBombs = [];
+    this.zoomScale = 1;
+    this.bossIntroTimer = 0;
+    this.bossIntroData = null;
+    this.ultBannerTimer = 0;
+    this.ultBannerData = null;
     this.resetBossShield();
     this.bonusPortalSpawned = false;
     this.bonusRoomEntered = false;
@@ -520,8 +645,9 @@ export class MapleVocabEngine {
     this.summary = null;
 
     this.stats = computePlayerStats(this.save);
-    this.save.hp = this.stats.maxHp;
+    this.save.hp = riskMode ? Math.max(1, Math.round(this.stats.maxHp * 0.7)) : this.stats.maxHp;
     this.save.mp = this.stats.maxMp;
+    this.spawnStageToys();
     this.player = this.createPlayerState(this.map.spawnX, this.map.spawnY);
     this.petVisual = this.createPetVisual();
     this.initAmbient();
@@ -530,15 +656,86 @@ export class MapleVocabEngine {
 
     this.screen = 'PLAYING';
     this.persistNow();
-    rpgAudio.startBgm(false);
+    rpgAudio.setBiomeBgm(this.map.biomeId);
     rpgAudio.playPortal();
     this.showToast(
-      floor % 5 === 0
-        ? `🗼 无尽星象塔 · 第 ${floor} 层首领试炼！必掉强化材料与魂核机会！`
-        : `🗼 无尽星象塔 · 第 ${floor} 层 · 击破 ${this.map.killGoal} 名守塔怪`,
-      floor % 5 === 0 ? 'gold' : 'sky',
+      riskMode
+        ? `⚡ 赌命祭坛第 ${floor} 层！开局满能觉醒 · 通关奖励 ×2！`
+        : floor % 5 === 0
+          ? `🗼 无尽星象塔 · 第 ${floor} 层首领试炼！必掉强化材料与魂核机会！`
+          : `🗼 无尽星象塔 · 第 ${floor} 层 · 击破 ${this.map.killGoal} 名守塔怪`,
+      riskMode || floor % 5 === 0 ? 'gold' : 'sky',
     );
     this.emitHud();
+  }
+
+  public buyOrEquipTrail(id: TrailSkinId): { ok: boolean; message: string } {
+    const skin = getTrailSkin(id);
+    const unlocked = this.save.unlockedTrails ?? ['default'];
+    if (unlocked.includes(id)) {
+      this.save.activeTrailId = id;
+      this.persistNow();
+      rpgAudio.playClick();
+      this.emitHud();
+      return { ok: true, message: `已装备拖尾「${skin.name}」` };
+    }
+    if (this.save.coins < skin.price) {
+      return { ok: false, message: `金币不足（需要 ${skin.price}）` };
+    }
+    this.save.coins -= skin.price;
+    this.save.unlockedTrails = [...unlocked, id];
+    this.save.activeTrailId = id;
+    this.persistNow();
+    rpgAudio.playLevelUp();
+    this.emitHud();
+    return { ok: true, message: `解锁并装备「${skin.name}」！` };
+  }
+
+  public selectTitle(id: PlayerTitleId): { ok: boolean; message: string } {
+    const def = getPlayerTitle(id);
+    const sprintBest = loadSprintBestScore();
+    if (!def.check(this.save, sprintBest)) {
+      return { ok: false, message: `未达成解锁条件：${def.unlockHint}` };
+    }
+    this.save.activeTitleId = id;
+    this.persistNow();
+    rpgAudio.playClick();
+    this.emitHud();
+    return { ok: true, message: `已佩戴称号「${def.label}」` };
+  }
+
+  private spawnStageToys(): void {
+    if (this.map.isTown || this.map.isJumpQuest) return;
+    const barrels: ExplosiveBarrel[] = [];
+    const baseCount = this.map.isBossStage ? 2 : 3;
+    const span = Math.max(400, this.map.width - 360);
+    for (let i = 0; i < baseCount; i++) {
+      const bx = Math.round(220 + (span / (baseCount + 1)) * (i + 1) + (Math.random() - 0.5) * 90);
+      barrels.push({
+        id: this.nextEntityId++,
+        x: bx,
+        y: this.map.groundY,
+        hp: 2,
+        maxHp: 2,
+        exploded: false,
+        hitFlash: 0,
+      });
+    }
+    this.map.barrels = barrels;
+
+    // Ensure every combat map has at least one spring bounce mushroom!
+    if (!this.map.bouncePads || this.map.bouncePads.length === 0) {
+      this.map.bouncePads = [
+        {
+          id: `bp-auto-${this.map.id}`,
+          x: Math.round(this.map.width * 0.32),
+          y: this.map.groundY,
+          w: 62,
+          power: 820,
+          bounceAnim: 0,
+        },
+      ];
+    }
   }
 
   public enhanceGear(gearId: string): { ok: boolean; success: boolean; message: string; newStar: number } {
@@ -807,6 +1004,33 @@ export class MapleVocabEngine {
   public triggerInteract(): void {
     if (this.screen !== 'PLAYING') return;
     rpgAudio.unlock();
+    // V2.0 Low-HP Execute! Press F near a <=22% HP regular monster to execute instantly!
+    const execTarget = this.monsters.find(
+      (m) =>
+        !m.isBoss &&
+        m.hp > 0 &&
+        m.hp / m.maxHp <= 0.22 &&
+        Math.hypot(m.x - this.player.x, m.y - this.player.y) < 135,
+    );
+    if (execTarget) {
+      execTarget.hp = 0;
+      this.hitstopTimer = Math.max(this.hitstopTimer, 0.09);
+      this.zoomScale = 1.075;
+      this.screenFlashAlpha = Math.max(this.screenFlashAlpha, 0.34);
+      this.screenFlashColor = '#FEF08A';
+      this.addShake(9, 0.2);
+      rpgAudio.playShieldBreak();
+      this.spawnBurst(execTarget.x, execTarget.y - execTarget.h * 0.5, '#FDE047', 24, 'star');
+      this.spawnFloatText(execTarget.x, execTarget.y - execTarget.h - 24, 'EXECUTE!', '#FEF08A', '#7C2D12', 26, true);
+      this.resonanceCharge = Math.min(100, this.resonanceCharge + 18);
+      this.combo += 2;
+      this.comboTimer = 3.5;
+      if (this.combo > this.stageMaxCombo) this.stageMaxCombo = this.combo;
+      if (this.combo > (this.save.bestComboEver ?? 0)) this.save.bestComboEver = this.combo;
+      this.onMonsterDefeated(execTarget, false);
+      this.emitHud();
+      return;
+    }
     if (this.nearbyNpc) {
       rpgAudio.playClick();
       this.onOpenNpc(this.nearbyNpc.role);
@@ -834,6 +1058,12 @@ export class MapleVocabEngine {
   }
 
   private finishJumpQuest(): void {
+    const clearTimeSec = Math.max(0.1, Math.round((45 - this.bonusTimeLeft) * 10) / 10);
+    const prevBest = this.save.bestJumpQuestSec;
+    const isNewSpeedRecord = prevBest === undefined || clearTimeSec < prevBest;
+    if (isNewSpeedRecord) {
+      this.save.bestJumpQuestSec = clearTimeSec;
+    }
     this.bonusTimeLeft = 0;
     this.save.jumpQuestsCleared = (this.save.jumpQuestsCleared ?? 0) + 1;
     this.save.starScrolls += 3;
@@ -845,7 +1075,14 @@ export class MapleVocabEngine {
     this.grantExp(200);
     this.bumpDailyProgress('bonus', 1);
     rpgAudio.playVictory();
-    this.showToast('🎉 跳跳乐登顶！奖励 +3星辉卷 +2洗练石 +220金币', 'gold');
+    this.showToast(
+      isNewSpeedRecord
+        ? `⚡ 新速通纪录 ${clearTimeSec}s！奖 +3星辉卷 +2洗练石 +220金`
+        : `🎉 跳跳乐登顶 ${clearTimeSec}s！奖 +3星辉卷 +2洗练石 +220金`,
+      'gold',
+    );
+    const speedRank: StyleRank =
+      clearTimeSec <= 12 ? 'SSS' : clearTimeSec <= 16 ? 'SS' : clearTimeSec <= 22 ? 'S' : clearTimeSec <= 28 ? 'A' : 'B';
     this.summary = {
       victory: true,
       stageId: 'jump-quest',
@@ -862,6 +1099,10 @@ export class MapleVocabEngine {
       isFirstClear: this.save.jumpQuestsCleared === 1,
       scrollsGained: 3,
       stonesGained: 2,
+      clearTimeSec,
+      styleRank: speedRank,
+      isNewSpeedRecord,
+      bestJumpQuestSec: this.save.bestJumpQuestSec,
     };
     this.screen = 'STAGE_CLEAR';
     this.persistNow();
@@ -949,6 +1190,7 @@ export class MapleVocabEngine {
     });
     this.assignResonanceTarget();
     this.centerCameraImmediate();
+    rpgAudio.setBiomeBgm('bonus');
     rpgAudio.playPortal();
     rpgAudio.playResonanceBurst();
     this.showToast('✨ 进入隐藏奖励房「星穹秘境」！28 秒狂捞金币与经验！', 'gold');
@@ -989,6 +1231,7 @@ export class MapleVocabEngine {
     this.petVisual = this.createPetVisual();
     this.initAmbient();
     this.centerCameraImmediate();
+    rpgAudio.setBiomeBgm(this.map.biomeId);
     rpgAudio.playPortal();
     this.showToast(
       manual ? '已带着秘境宝藏返回原关卡！' : '秘境时间到！已满载宝藏返回原关卡',
@@ -1140,7 +1383,7 @@ export class MapleVocabEngine {
     rpgAudio.setPrefs(this.save.audio.bgm, this.save.audio.sfx);
     if (key === 'bgm') {
       if (this.save.audio.bgm && this.screen === 'PLAYING') {
-        rpgAudio.startBgm(this.map.isTown);
+        rpgAudio.setBiomeBgm(this.map.biomeId);
       } else {
         rpgAudio.stopBgm();
       }
@@ -1151,11 +1394,14 @@ export class MapleVocabEngine {
 
   public speakCurrentWord(): void {
     const target = this.bossShield.active ? this.bossShield.wordChallenge?.word : this.activeChallenge?.word;
-    if (target) rpgAudio.speakWord(target.word);
+    if (target) this.speakWord(target.word);
   }
 
   public speakWord(word: string): void {
-    rpgAudio.speakWord(word);
+    const ok = playWordTts(word);
+    if (!ok && shouldWarnMissingTts()) {
+      this.showToast('当前设备暂无英文语音包，可对照音标跟读记忆', 'amber');
+    }
   }
 
   public answerChallenge(choiceIndex: number): void {
@@ -1199,13 +1445,81 @@ export class MapleVocabEngine {
       recordMistake(this.save, challenge.word, this.map.id, this.map.name);
       this.saveDirty = true;
       rpgAudio.playError();
-      this.showToast(
-        `${challenge.word.word}：${shortMeaning(challenge.word.meaning)}（已记入错题簿 · 连对重置）`,
-        'amber',
-        challenge.word.word,
-      );
+      // Keep arcade flow intact: brief clean Miss feedback, no textbook nagging!
+      this.showToast(`MISS! ${shortMeaning(challenge.word.meaning)}`, 'amber', challenge.word.word);
       this.emitHud();
     }
+  }
+
+  public pickRunBuff(index: number): void {
+    if (!this.buffChoice) return;
+    const picked = this.buffChoice[index];
+    if (!picked) return;
+    this.runBuffs[picked.id] = (this.runBuffs[picked.id] ?? 0) + 1;
+    if (picked.id === 'heal') {
+      this.save.hp = Math.min(this.stats.maxHp, this.save.hp + Math.round(this.stats.maxHp * 0.4));
+      this.save.mp = Math.min(this.stats.maxMp, this.save.mp + Math.round(this.stats.maxMp * 0.4));
+    }
+    if (!this.wordsClearedInStage.has(picked.word.id)) {
+      this.wordsClearedInStage.add(picked.word.id);
+      this.wordsMasteredObjs.push(picked.word);
+    }
+    recordWordResult(this.save, picked.word.id, true);
+    this.buffChoice = null;
+    this.clearInputs();
+    this.saveDirty = true;
+    rpgAudio.playLevelUp();
+    this.spawnBurst(this.player.x, this.player.y - 34, picked.accent, 22, 'star');
+    this.spawnFloatText(this.player.x, this.player.y - 84, `${picked.word.word} · ${picked.effectTitle}`, picked.accent, '#0F172A', 20, true);
+    this.emitHud();
+  }
+
+  public resolveChestGamble(choiceIndex: number): void {
+    if (!this.gamble) return;
+    const g = this.gamble;
+    const ok = choiceIndex === g.correctIndex;
+    this.gamble = null;
+    this.clearInputs();
+    if (ok) {
+      this.save.coins += g.jackpotCoins;
+      this.save.starScrolls += g.jackpotScrolls;
+      this.stageCoinsGained += g.jackpotCoins;
+      this.stageScrollsGained += g.jackpotScrolls;
+      recordWordResult(this.save, g.word.id, true);
+      if (!this.wordsClearedInStage.has(g.word.id)) {
+        this.wordsClearedInStage.add(g.word.id);
+        this.wordsMasteredObjs.push(g.word);
+      }
+      rpgAudio.playResonanceBurst();
+      this.screenFlashAlpha = Math.max(this.screenFlashAlpha, 0.3);
+      this.screenFlashColor = '#FEF08A';
+      this.spawnBurst(this.player.x, this.player.y - 36, '#FDE047', 34, 'star');
+      this.spawnFloatText(this.player.x, this.player.y - 92, `JACKPOT! +${g.jackpotCoins}G +${g.jackpotScrolls}卷`, '#FDE047', '#451A03', 24, true);
+      this.showToast(`双倍暴富！${g.word.word} = ${shortMeaning(g.word.meaning)}`, 'gold');
+    } else {
+      this.save.coins += g.baseCoins;
+      this.stageCoinsGained += g.baseCoins;
+      recordWordResult(this.save, g.word.id, false);
+      recordMistake(this.save, g.word, this.map.id, this.map.name);
+      rpgAudio.playCoin();
+      this.spawnFloatText(this.player.x, this.player.y - 80, `保底 +${g.baseCoins}G`, '#CBD5E1', '#0F172A', 18, false);
+      this.showToast(`MISS! ${shortMeaning(g.word.meaning)} · 仍获保底 +${g.baseCoins} 金币`, 'amber', g.word.word);
+    }
+    this.saveDirty = true;
+    this.emitHud();
+  }
+
+  public skipChestGamble(): void {
+    if (!this.gamble) return;
+    const g = this.gamble;
+    this.gamble = null;
+    this.clearInputs();
+    this.save.coins += g.baseCoins;
+    this.stageCoinsGained += g.baseCoins;
+    rpgAudio.playCoin();
+    this.spawnFloatText(this.player.x, this.player.y - 76, `+${g.baseCoins}G`, '#FDE047', '#451A03', 18, false);
+    this.saveDirty = true;
+    this.emitHud();
   }
 
   public refreshSaveFromExternal(): void {
@@ -1235,6 +1549,7 @@ export class MapleVocabEngine {
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
     window.removeEventListener('resize', this.boundResize);
+    window.removeEventListener('blur', this.boundBlur);
     rpgAudio.destroy();
   }
 
@@ -1383,6 +1698,15 @@ export class MapleVocabEngine {
     if (k === 'g') this.input.petSkill = true;
 
     if (!e.repeat) {
+      if (this.buffChoice) {
+        if (k === '1' || k === '2' || k === '3') this.pickRunBuff(Number(k) - 1);
+        return;
+      }
+      if (this.gamble) {
+        if (k === '1' || k === '2' || k === '3') this.resolveChestGamble(Number(k) - 1);
+        else if (e.key === 'Escape') this.skipChestGamble();
+        return;
+      }
       if (k === '1') this.answerChallenge(0);
       if (k === '2') this.answerChallenge(1);
       if (k === '3') this.answerChallenge(2);
@@ -1445,6 +1769,15 @@ export class MapleVocabEngine {
       this.monsters.push(boss);
       this.spawnRegularMonster(1);
       this.spawnRegularMonster(3);
+      // V2.5 Boss Title Card intro splash!
+      this.bossIntroTimer = 1.25;
+      this.bossIntroData = {
+        name: biome.boss.name,
+        title: biome.boss.bossTitle,
+        englishTag: this.map.isTowerFloor ? 'TOWER WARDEN' : 'CONTINENT GUARDIAN',
+      };
+      this.addShake(8, 0.25);
+      rpgAudio.playBossPhase();
     } else {
       const count = Math.min(8, this.map.monsterSpawns.length);
       for (let i = 0; i < count; i++) {
@@ -1505,8 +1838,8 @@ export class MapleVocabEngine {
         };
         isBountyWord = true;
         maxHp = Math.round(maxHp * 1.45);
-        expMul *= 2.0;
-        coinMul *= 2.1;
+        expMul *= 2.4;
+        coinMul *= 3.2;
       } else if (Math.random() < (this.map.isTowerFloor ? 0.34 : 0.22)) {
         const pool: EliteAffix[] = ['swift', 'armored', 'vampiric', 'storm', 'rich'];
         eliteAffix = pool[Math.floor(Math.random() * pool.length)];
@@ -1571,21 +1904,63 @@ export class MapleVocabEngine {
   private assignResonanceTarget(): void {
     const regulars = this.monsters.filter((m) => !m.isBoss && m.hp > 0);
     for (const m of regulars) m.isResonanceTarget = false;
-    if (regulars.length === 0) {
-      this.activeChallenge = null;
-      return;
-    }
-    const target = regulars[Math.floor(Math.random() * regulars.length)];
-    target.isResonanceTarget = true;
     const ch = this.createWordChallenge(false);
-    if (ch) {
+    if (!ch) return;
+    if (regulars.length > 0) {
+      const target = regulars[Math.floor(Math.random() * regulars.length)];
+      target.isResonanceTarget = true;
       target.wordId = ch.word.id;
       target.wordText = ch.word.word;
-      this.activeChallenge = ch;
-      if (this.save.audio.autoSpeak && this.screen === 'PLAYING') {
-        rpgAudio.speakWord(ch.word.word);
-      }
     }
+    this.activeChallenge = ch;
+    this.showToast('⚡ 星落觉醒已满能！按 1/2/3 或点击释放', 'sky');
+  }
+
+  private openRogueliteBuffChoice(): void {
+    if (this.buffChoice || this.gamble) return;
+    const pool = [...RUN_BUFF_POOL].sort(() => Math.random() - 0.5).slice(0, 3);
+    const opts: RogueliteBuffOption[] = [];
+    for (const def of pool) {
+      const word = this.nextVocabItem();
+      if (!word) return;
+      opts.push({
+        id: def.id,
+        word,
+        effectTitle: def.title,
+        effectDesc: def.desc,
+        accent: def.accent,
+        isMechanic: def.isMechanic,
+      });
+    }
+    this.buffChoice = opts;
+    this.clearInputs();
+    rpgAudio.playPortal();
+    this.emitHud();
+  }
+
+  private openChestGamble(): void {
+    if (this.gamble || this.buffChoice) return;
+    const word = this.nextVocabItem();
+    if (!word) return;
+    const pool = this.stageWords.length >= 4 ? this.stageWords : [...this.stageWords, ...this.globalFallbackWords];
+    const distractors = pickDistractors(word, pool, 2);
+    const raw = [
+      { meaning: shortMeaning(word.meaning), isCorrect: true },
+      ...distractors.map((d) => ({ meaning: d, isCorrect: false })),
+    ].sort(() => Math.random() - 0.5);
+    const choices = raw.map((c, index) => ({ ...c, index }));
+    const correctIndex = choices.findIndex((c) => c.isCorrect);
+    this.gamble = {
+      word,
+      choices,
+      correctIndex: Math.max(0, correctIndex),
+      baseCoins: 50 + this.map.stageNumber * 4,
+      jackpotCoins: 140 + this.map.stageNumber * 8,
+      jackpotScrolls: 2,
+    };
+    this.clearInputs();
+    rpgAudio.playLevelUp();
+    this.emitHud();
   }
 
   // ===================== MAIN LOOP =====================
@@ -1601,10 +1976,16 @@ export class MapleVocabEngine {
       this.render();
     } else if (this.screen === 'PLAYING') {
       this.elapsed += dt;
-      if (this.hitstopTimer > 0) {
-        this.hitstopTimer -= dt;
-      } else {
-        this.update(dt);
+      if (this.screenFlashAlpha > 0) {
+        this.screenFlashAlpha = Math.max(0, this.screenFlashAlpha - dt * 2.6);
+      }
+      if (!this.buffChoice && !this.gamble) {
+        this.stageElapsed += dt;
+        if (this.hitstopTimer > 0) {
+          this.hitstopTimer -= dt;
+        } else {
+          this.update(dt);
+        }
       }
       this.render();
     } else {
@@ -1678,6 +2059,50 @@ export class MapleVocabEngine {
       if (this.toast.timer <= 0) this.toast = null;
     }
     if (this.shakeTime > 0) this.shakeTime = Math.max(0, this.shakeTime - dt);
+    if (this.zoomScale > 1) this.zoomScale = Math.max(1, this.zoomScale - dt * 0.28);
+    if (this.bossIntroTimer > 0) {
+      this.bossIntroTimer = Math.max(0, this.bossIntroTimer - dt);
+      if (this.bossIntroTimer === 0) this.bossIntroData = null;
+    }
+    if (this.ultBannerTimer > 0) {
+      this.ultBannerTimer = Math.max(0, this.ultBannerTimer - dt);
+      if (this.ultBannerTimer === 0) this.ultBannerData = null;
+    }
+    // Dynamic BGM intensity layer based on style rank / Fever
+    rpgAudio.setIntensity(this.player.feverTimer > 0 || this.combo >= 35 ? 2 : this.combo >= 16 ? 1 : 0);
+
+    // Barrel hit-flash decay & Delayed Bombs tick
+    if (this.map.barrels) {
+      for (const b of this.map.barrels) {
+        if (b.hitFlash > 0) b.hitFlash = Math.max(0, b.hitFlash - dt);
+      }
+    }
+    if (this.delayedBombs.length > 0) {
+      this.delayedBombs = this.delayedBombs.filter((bomb) => {
+        bomb.timer -= dt;
+        if (bomb.timer <= 0) {
+          this.slashes.push({
+            x: bomb.x,
+            y: bomb.y,
+            facing: 1,
+            radius: bomb.radius,
+            color: '#FB923C',
+            accent: '#FEF08A',
+            kind: 'burst',
+            life: 0.34,
+            maxLife: 0.34,
+          });
+          this.spawnBurst(bomb.x, bomb.y, '#FB923C', 20, 'star');
+          this.hitArea(bomb.x, bomb.y, bomb.radius, bomb.radius * 0.72, bomb.damage, true, 320, 0.55);
+          this.checkBarrelHit(bomb.x, bomb.y, bomb.radius, bomb.damage);
+          this.addShake(7, 0.16);
+          this.zoomScale = Math.max(this.zoomScale, 1.035);
+          rpgAudio.playCrit(this.combo);
+          return false;
+        }
+        return true;
+      });
+    }
 
     // Passive MP & HP regen (T4 set / Mage passive)
     this.save.mp = Math.min(this.stats.maxMp, this.save.mp + ((this.map.isTown ? 12 : 3.2) + this.stats.mpRegenBonus) * dt);
@@ -1743,14 +2168,24 @@ export class MapleVocabEngine {
       }
     }
 
-    // Refresh non-blocking vocabulary challenge
-    if (!this.map.isTown && !this.map.isJumpQuest && !this.bossShield.active && !this.activeChallenge) {
+    // Energy-gated Awakening challenge (P0: 80% action / 20% highlight vocab!)
+    if (
+      !this.map.isTown &&
+      !this.map.isJumpQuest &&
+      !this.map.isBonusRoom &&
+      !this.bossShield.active &&
+      !this.activeChallenge &&
+      this.resonanceCharge >= 100
+    ) {
       this.challengeCooldown -= dt;
       if (this.challengeCooldown <= 0) {
-        this.challengeCooldown = 1.6;
+        this.challengeCooldown = 0.4;
         if (this.map.isBossStage) {
           const ch = this.createWordChallenge(false);
-          if (ch) this.activeChallenge = ch;
+          if (ch) {
+            this.activeChallenge = ch;
+            this.showToast('⚡ 星落觉醒已满能！按 1/2/3 释放觉醒技', 'sky');
+          }
         } else {
           this.assignResonanceTarget();
         }
@@ -1864,8 +2299,9 @@ export class MapleVocabEngine {
         }
       }
     } else {
-      // Horizontal movement (boosted by Fever & Word Streak >= 3)
-      const speedMul = (p.feverTimer > 0 ? 1.24 : 1) * (this.wordStreak >= 3 ? 1.15 : 1);
+      // Horizontal movement (boosted by Fever, Word Streak >= 3 & Run Haste buffs)
+      const hasteMul = 1 + (this.runBuffs.speed ?? 0) * 0.18;
+      const speedMul = (p.feverTimer > 0 ? 1.24 : 1) * (this.wordStreak >= 3 ? 1.15 : 1) * hasteMul;
       const moveDir = (this.input.right ? 1 : 0) - (this.input.left ? 1 : 0);
       if (moveDir !== 0) {
         p.facing = moveDir as 1 | -1;
@@ -1980,7 +2416,9 @@ export class MapleVocabEngine {
         }
       }
 
-      // Platform landing (+ moving platform carry!)
+      // Platform landing (+ moving platform carry + hard landing dust puff!)
+      const wasGrounded = p.grounded;
+      const landingVy = p.vy;
       p.grounded = false;
       for (const plat of this.map.platforms) {
         if (p.x + p.w * 0.35 > plat.x && p.x - p.w * 0.35 < plat.x + plat.w) {
@@ -2020,6 +2458,33 @@ export class MapleVocabEngine {
         p.vy = 0;
         p.grounded = true;
       }
+
+      if (!wasGrounded && p.grounded && landingVy > 260) {
+        rpgAudio.playLanding();
+        this.spawnBurst(p.x, p.y - 4, '#E7E5E4', landingVy > 520 ? 10 : 6, 'smoke' as 'star');
+        // V2.0 Plunge Slam impact shockwave!
+        if (p.plunging) {
+          p.plunging = false;
+          const slamDmg = Math.round(this.stats.atk * 2.0 * (1 + (this.runBuffs.atk ?? 0) * 0.2));
+          this.slashes.push({
+            x: p.x,
+            y: p.y - 12,
+            facing: p.facing,
+            radius: 170,
+            color: '#FACC15',
+            accent: '#FFFFFF',
+            kind: 'shockwave',
+            life: 0.34,
+            maxLife: 0.34,
+          });
+          this.hitArea(p.x, p.y - 24, 180, 90, slamDmg, true, 320, 0.85);
+          this.checkBarrelHit(p.x, p.y - 24, 180, slamDmg);
+          this.spawnFloatText(p.x, p.y - 78, 'PLUNGE SLAM!', '#FEF08A', '#78350F', 20, true);
+          this.addShake(8, 0.18);
+          this.zoomScale = Math.max(this.zoomScale, 1.04);
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.045);
+        }
+      }
     }
 
     // Mobility Skill (Shift / L)
@@ -2052,11 +2517,27 @@ export class MapleVocabEngine {
 
     p.dashCooldown = job.mobility.cooldown * this.stats.dashCdMul;
     p.dashTimer = 0.22;
+    // V2.0 Dash Cancel: dashing resets basic attack recovery/cooldown!
+    p.attackCooldown = 0;
+    p.attackTimer = 0;
+    p.plunging = false;
     if (this.stats.dashCritGuaranteed) {
       p.dashCritReady = true;
     }
     const startX = p.x;
     const startY = p.y;
+    // V2.5 Dash Bomb mechanic card
+    if ((this.runBuffs.bomb ?? 0) > 0 && !this.map.isTown) {
+      this.delayedBombs.push({
+        id: this.nextEntityId++,
+        x: startX,
+        y: startY - 18,
+        timer: 0.9,
+        maxTimer: 0.9,
+        damage: Math.round(this.stats.atk * (2.2 + ((this.runBuffs.bomb ?? 1) - 1) * 0.6)),
+        radius: 150,
+      });
+    }
 
     if (this.save.job === 'warrior') {
       // 重盾冲锋: bash forward, knock back enemies & gain shield!
@@ -2134,16 +2615,112 @@ export class MapleVocabEngine {
     const streakDmgMul = this.wordStreak >= 5 ? 1.22 : 1;
     const streakAtkCdMul = this.wordStreak >= 3 ? 0.86 : 1;
     const streakPierce = this.wordStreak >= 5 ? 1 : 0;
-    p.attackCooldown = job.attackCooldown * (p.feverTimer > 0 ? 0.72 : 1) * streakAtkCdMul;
+    const hasteMul = 1 + (this.runBuffs.speed ?? 0) * 0.18;
+    const buffAtkMul = 1 + (this.runBuffs.atk ?? 0) * 0.2;
+    const buffCritBonus = (this.runBuffs.crit ?? 0) * 0.18;
+    p.attackCooldown = (job.attackCooldown * (p.feverTimer > 0 ? 0.72 : 1) * streakAtkCdMul) / hasteMul;
     p.attackDuration = Math.min(0.24, p.attackCooldown * 0.9);
     p.attackTimer = p.attackDuration;
     p.attackComboStep = (p.attackComboStep + 1) % 3;
 
-    const dmg = Math.round(this.stats.atk * (1 + p.attackComboStep * 0.08) * feverMul * streakDmgMul);
-    let isCrit = Math.random() < this.stats.critRate + (p.feverTimer > 0 ? 0.25 : 0) + (p.critBuffTimer > 0 ? 0.28 : 0);
+    const dmg = Math.round(this.stats.atk * (1 + p.attackComboStep * 0.08) * feverMul * streakDmgMul * buffAtkMul);
+    let isCrit = Math.random() < this.stats.critRate + buffCritBonus + (p.feverTimer > 0 ? 0.25 : 0) + (p.critBuffTimer > 0 ? 0.28 : 0);
     if (p.dashCritReady) {
       isCrit = true;
       p.dashCritReady = false;
+    }
+
+    // V2.0 Plunge Slam (airborne ↓ + J/Z)
+    if (!p.grounded && this.input.down && !p.plunging) {
+      p.plunging = true;
+      p.vy = 860;
+      p.vx *= 0.25;
+      p.attackCooldown = 0.35;
+      this.slashes.push({
+        x: p.x,
+        y: p.y - 20,
+        facing: p.facing,
+        radius: 90,
+        color: '#FACC15',
+        accent: '#FFFFFF',
+        kind: 'thrust',
+        life: 0.22,
+        maxLife: 0.22,
+      });
+      return;
+    }
+
+    // V2.0 Launcher (grounded ↑ + J/Z) launches regular monsters upward!
+    if (p.grounded && this.input.up && !this.map.isTown) {
+      rpgAudio.playSlash();
+      this.slashes.push({
+        x: p.x + p.facing * 24,
+        y: p.y - 52,
+        facing: p.facing,
+        radius: 118,
+        color: '#38BDF8',
+        accent: '#FEF08A',
+        kind: 'arc',
+        life: 0.24,
+        maxLife: 0.24,
+      });
+      const cx = p.x + p.facing * 52;
+      const cy = p.y - 44;
+      for (const m of this.monsters) {
+        if (m.hp <= 0) continue;
+        if (Math.abs(m.x - cx) <= 102 + m.w * 0.5 && Math.abs(m.y - m.h * 0.5 - cy) <= 92 + m.h * 0.5) {
+          this.damageMonster(m, Math.round(dmg * 1.15), isCrit, p.facing * 90, 0.55);
+          if (!m.isBoss) {
+            m.vy = -490;
+            m.y = Math.min(m.y, m.groundY - 12);
+          }
+        }
+      }
+      this.checkBarrelHit(cx, cy, 110, dmg);
+      this.spawnFloatText(p.x, p.y - 84, 'LAUNCH!', '#7DD3FC', '#082F49', 16, false);
+      return;
+    }
+
+    // V2.5 Mechanic Cards: Homing Feather & Mirror Echo Wave
+    if ((this.runBuffs.feather ?? 0) > 0 && !this.map.isTown) {
+      this.projectiles.push({
+        id: this.nextEntityId++,
+        fromPlayer: true,
+        kind: 'feather',
+        x: p.x,
+        y: p.y - 44,
+        vx: p.facing * 420,
+        vy: -160,
+        radius: 9,
+        damage: Math.round(dmg * (0.55 + ((this.runBuffs.feather ?? 1) - 1) * 0.2)),
+        isCrit: false,
+        pierce: 1,
+        hitIds: new Set(),
+        life: 1.4,
+        maxLife: 1.4,
+        color: '#5EEAD4',
+        rotation: 0,
+      });
+    }
+    if ((this.runBuffs.echo ?? 0) > 0 && this.combo >= 24 && !this.map.isTown) {
+      this.projectiles.push({
+        id: this.nextEntityId++,
+        fromPlayer: true,
+        kind: 'wave',
+        x: p.x + p.facing * 32,
+        y: p.y - 32,
+        vx: p.facing * 640,
+        vy: 0,
+        radius: 22,
+        damage: Math.round(dmg * 0.9),
+        isCrit: true,
+        pierce: 4,
+        hitIds: new Set(),
+        life: 0.55,
+        maxLife: 0.55,
+        color: '#E879F9',
+        rotation: p.facing === 1 ? 0 : Math.PI,
+      });
     }
 
     if (this.save.job === 'warrior') {
@@ -2160,6 +2737,7 @@ export class MapleVocabEngine {
         maxLife: 0.2,
       });
       this.hitArea(p.x + p.facing * 56, p.y - 30, 96, 72, dmg, isCrit, 240);
+      this.checkBarrelHit(p.x + p.facing * 56, p.y - 30, 96, dmg);
       this.checkOrbSlashHit(p.x + p.facing * 56, p.y - 30, 88);
     } else if (this.save.job === 'mage') {
       rpgAudio.playMagic();
@@ -2255,6 +2833,19 @@ export class MapleVocabEngine {
     const streakDmgMul = this.wordStreak >= 5 ? 1.22 : 1;
     const lvDmgMul = 1 + (skillLv - 1) * 0.2;
     const base = this.stats.atk * feverMul * lvDmgMul * streakDmgMul;
+    // V2.5 V-key Ultimate English Flash Banner!
+    if (key === 'V') {
+      const ultWord = this.nextVocabItem();
+      this.ultBannerTimer = 0.95;
+      this.ultBannerData = {
+        word: ultWord ? ultWord.word.toUpperCase() : 'INEVITABLE',
+        meaning: ultWord ? shortMeaning(ultWord.meaning) : '不可阻挡',
+        accent: job.accentColor,
+      };
+      this.zoomScale = Math.max(this.zoomScale, 1.06);
+      this.screenFlashAlpha = Math.max(this.screenFlashAlpha, 0.28);
+      this.screenFlashColor = job.accentColor;
+    }
 
     if (this.save.job === 'warrior') {
       if (key === 'X') {
@@ -2478,14 +3069,59 @@ export class MapleVocabEngine {
     }
   }
 
+  private checkBarrelHit(cx: number, cy: number, radius: number, dmg: number): void {
+    if (!this.map.barrels) return;
+    for (const barrel of this.map.barrels) {
+      if (barrel.exploded) continue;
+      if (Math.hypot(barrel.x - cx, barrel.y - 22 - cy) <= radius + 24) {
+        barrel.hp -= 1;
+        barrel.hitFlash = 0.16;
+        if (barrel.hp <= 0) {
+          barrel.exploded = true;
+          const boomDmg = Math.max(dmg * 2, Math.round(this.stats.atk * 2.6));
+          this.slashes.push({
+            x: barrel.x,
+            y: barrel.y - 22,
+            facing: 1,
+            radius: 210,
+            color: '#F97316',
+            accent: '#FEF08A',
+            kind: 'burst',
+            life: 0.42,
+            maxLife: 0.42,
+          });
+          this.spawnBurst(barrel.x, barrel.y - 22, '#FB923C', 32, 'star');
+          this.spawnFloatText(barrel.x, barrel.y - 72, 'BOOM!', '#FEF08A', '#7C2D12', 26, true);
+          this.addShake(11, 0.24);
+          this.zoomScale = Math.max(this.zoomScale, 1.055);
+          this.screenFlashAlpha = Math.max(this.screenFlashAlpha, 0.26);
+          this.screenFlashColor = '#FDBA74';
+          rpgAudio.playShieldBreak();
+          this.hitArea(barrel.x, barrel.y - 22, 220, 140, boomDmg, true, 380, 0.9);
+        } else {
+          this.spawnBurst(barrel.x, barrel.y - 22, '#FDE047', 6, 'star');
+        }
+      }
+    }
+  }
+
+  private getSynergyActive(): boolean {
+    let mechCount = 0;
+    for (const id of MECHANIC_BUFF_IDS) {
+      if ((this.runBuffs[id] ?? 0) > 0) mechCount += 1;
+    }
+    return mechCount >= 2;
+  }
+
   private damageMonster(m: MonsterEntity, rawDamage: number, isCrit: boolean, knockbackVx: number, stun = 0): void {
     if (m.hp <= 0) return;
-    let dmg = Math.round(rawDamage * (isCrit ? this.stats.critDamageMul : 1) * (0.92 + Math.random() * 0.16));
+    const synergyMul = this.getSynergyActive() && isCrit ? 1.25 : 1;
+    let dmg = Math.round(rawDamage * (isCrit ? this.stats.critDamageMul * synergyMul : 1) * (0.92 + Math.random() * 0.16));
     if (m.eliteAffix === 'armored') {
       dmg = Math.max(1, Math.round(dmg * 0.72));
     }
     if (m.isBoss || m.eliteAffix || m.isBountyWord) {
-      dmg = Math.round(dmg * this.stats.bossDmgMul);
+      dmg = Math.round(dmg * (this.stats.bossDmgMul + (this.runBuffs.bossDmg ?? 0) * 0.3));
     }
     if (m.isBoss && this.bossShield.active) {
       dmg = Math.max(1, Math.round(dmg * 0.2));
@@ -2494,8 +3130,8 @@ export class MapleVocabEngine {
       dmg = Math.round(dmg * 1.55);
     }
 
-    // Lifesteal on crit (Warrior passive / Relic / Affix / 8-streak buff!)
-    const totalLifesteal = this.stats.lifestealOnCrit + (this.wordStreak >= 8 ? 4 : 0);
+    // Lifesteal on crit (Warrior passive / Relic / Affix / 8-streak / Run Buff!)
+    const totalLifesteal = this.stats.lifestealOnCrit + (this.wordStreak >= 8 ? 4 : 0) + (this.runBuffs.lifesteal ?? 0) * 6;
     if (isCrit && totalLifesteal > 0 && this.save.hp < this.stats.maxHp) {
       this.save.hp = Math.min(this.stats.maxHp, this.save.hp + totalLifesteal);
     }
@@ -2511,12 +3147,37 @@ export class MapleVocabEngine {
     this.combo += 1;
     this.comboTimer = 3.2;
     if (this.combo > this.stageMaxCombo) this.stageMaxCombo = this.combo;
+    if (this.combo > (this.save.bestComboEver ?? 0)) this.save.bestComboEver = this.combo;
     this.bumpDailyProgress('combo', this.combo, true);
 
     if (isCrit) {
-      rpgAudio.playCrit();
-      this.hitstopTimer = Math.max(this.hitstopTimer, 0.032);
-      this.addShake(4.5, 0.09);
+      if (!this.map.isTown && !this.activeChallenge && !this.bossShield.active) {
+        const resMul = 1 + (this.runBuffs.cdr ?? 0) * 0.35;
+        this.resonanceCharge = Math.min(100, this.resonanceCharge + 2.5 * resMul);
+      }
+      rpgAudio.playCrit(this.combo);
+      this.hitstopTimer = Math.max(this.hitstopTimer, 0.04);
+      this.addShake(5.5, 0.1);
+      if (m.isBoss) {
+        this.screenFlashAlpha = Math.max(this.screenFlashAlpha, 0.14);
+        this.screenFlashColor = '#FEF08A';
+      }
+      // V2.5 Arc Lightning mechanic card: chain zap up to 2 nearby enemies on crit!
+      if ((this.runBuffs.chain ?? 0) > 0) {
+        const chainDmg = Math.max(6, Math.round(this.stats.atk * (0.5 + ((this.runBuffs.chain ?? 1) - 1) * 0.2)));
+        let zapped = 0;
+        for (const other of this.monsters) {
+          if (zapped >= 2) break;
+          if (other.id !== m.id && other.hp > 0 && Math.hypot(other.x - m.x, other.y - m.y) < 220) {
+            zapped += 1;
+            other.hp -= chainDmg;
+            other.hitFlash = 0.12;
+            this.spawnBurst(other.x, other.y - other.h * 0.5, '#7DD3FC', 6, 'star');
+            this.spawnFloatText(other.x, other.y - other.h - 14, `ARC ${chainDmg}`, '#7DD3FC', '#082F49', 14, false);
+            if (other.hp <= 0) this.onMonsterDefeated(other, false);
+          }
+        }
+      }
       // Set bonus critSplash AoE spark to nearby enemy
       if (this.stats.critSplash) {
         const splashDmg = Math.max(4, Math.round(dmg * 0.35));
@@ -2530,7 +3191,7 @@ export class MapleVocabEngine {
         }
       }
     } else {
-      rpgAudio.playHit();
+      rpgAudio.playHit(this.combo);
     }
 
     this.spawnFloatText(
@@ -2542,21 +3203,27 @@ export class MapleVocabEngine {
       isCrit ? 24 : 18,
       isCrit,
     );
-    this.spawnBurst(m.x, m.y - m.h * 0.5, isCrit ? '#FDE047' : '#F8FAFC', isCrit ? 10 : 6, 'spark' as 'star');
+    this.spawnBurst(m.x, m.y - m.h * 0.5, isCrit ? '#FDE047' : '#F8FAFC', isCrit ? 12 : 6, 'spark' as 'star');
 
     // Boss Multi-Phase & Shield Check (Phase 2 @ 65%, Shield @ 60%, Phase 3 Enrage @ 30%)
     if (m.isBoss && m.hp > 0) {
       const ratio = m.hp / m.maxHp;
       if (ratio <= 0.65 && this.bossShield.phase === 1) {
         this.bossShield.phase = 2;
+        rpgAudio.playBossPhase();
+        this.screenFlashAlpha = Math.max(this.screenFlashAlpha, 0.28);
+        this.screenFlashColor = '#FB923C';
         this.showToast(`⚠ ${m.archetype.name}进入二阶段：激光与落石预警开启！`, 'amber');
-        this.addShake(8, 0.2);
+        this.addShake(9, 0.24);
       }
       if (ratio <= 0.3 && this.bossShield.phase < 3) {
         this.bossShield.phase = 3;
         this.bossShield.enraged = true;
+        rpgAudio.playBossPhase();
+        this.screenFlashAlpha = Math.max(this.screenFlashAlpha, 0.36);
+        this.screenFlashColor = '#F43F5E';
         this.showToast(`🔥 ${m.archetype.name}狂暴三阶段！跳跃躲避地面冲击波！`, 'amber');
-        this.addShake(11, 0.28);
+        this.addShake(12, 0.32);
       }
       if (!this.bossShield.active) {
         if (ratio <= 0.6 && !this.bossShield.triggeredAt60) {
@@ -2593,13 +3260,19 @@ export class MapleVocabEngine {
     this.saveDirty = true;
     this.grantExp(expGain);
 
-    // Charge Fever gauge (boosted by Mirror Moon Relic!)
+    // Charge Fever & Awakening Resonance gauges
     if (this.player.feverTimer <= 0) {
-      const charge = Math.round((fromResonance ? 32 : 12) * this.stats.feverChargeMul);
+      const feverBuffMul = 1 + (this.runBuffs.fever ?? 0) * 0.4;
+      const charge = Math.round((fromResonance ? 18 : 12) * this.stats.feverChargeMul * feverBuffMul);
       this.save.fever = Math.min(100, this.save.fever + charge);
       if (this.save.fever >= 100) {
         this.activateFever();
       }
+    }
+    if (!this.map.isTown && !this.bossShield.active && !this.activeChallenge) {
+      const resMul = 1 + (this.runBuffs.cdr ?? 0) * 0.35;
+      const resGain = (m.eliteAffix || m.isBountyWord ? 24 : 13) * resMul;
+      this.resonanceCharge = Math.min(100, this.resonanceCharge + resGain);
     }
 
     // Drop enhancement scrolls & reforge stones
@@ -2612,11 +3285,17 @@ export class MapleVocabEngine {
         vx: (Math.random() - 0.5) * 120,
         vy: -320,
         value: 1,
+        word: this.nextVocabItem() ?? undefined,
         life: 16,
         grounded: false,
         bobPhase: 0,
       });
-      this.spawnFloatText(m.x, m.y - m.h - 46, '悬赏讨伐！掉落星辉卷', '#FCA5A5', '#450A0A', 18, true);
+      const mk = m.wordId ? this.save.mistakes?.[m.wordId] : undefined;
+      const bountyTip = mk ? `BOUNTY ×3! ${m.wordText} · ${shortMeaning(mk.meaning)}` : 'BOUNTY ×3！掉落星辉卷';
+      this.spawnFloatText(m.x, m.y - m.h - 46, bountyTip, '#FEF08A', '#581C87', 17, true);
+      if (mk && m.wordText) {
+        this.showToast(`悬赏斩杀 +星辉卷：${m.wordText} — ${shortMeaning(mk.meaning)}`, 'gold', m.wordText);
+      }
     } else if (m.eliteAffix) {
       if (Math.random() < 0.55) {
         this.drops.push({
@@ -2627,6 +3306,7 @@ export class MapleVocabEngine {
           vx: (Math.random() - 0.5) * 120,
           vy: -300,
           value: 1,
+          word: this.nextVocabItem() ?? undefined,
           life: 16,
           grounded: false,
           bobPhase: 0,
@@ -2639,19 +3319,24 @@ export class MapleVocabEngine {
       }
     }
 
-    // Loot drops
+    // Loot drops (with occasional stealth vocab micro-tags on gems!)
     const coinCount = m.isBoss ? 10 : fromResonance ? 4 : m.eliteAffix || m.isBountyWord ? 4 : 2;
     const perCoin = Math.max(4, Math.round(coinGain / coinCount));
     for (let i = 0; i < coinCount; i++) {
+      const kind = i === 0 && m.isBoss ? 'chest' : Math.random() < 0.25 ? 'gem' : 'coin';
+      const stealthWord =
+        kind === 'gem' && i === 0 && Math.random() < 0.45 && this.stageWords.length > 0
+          ? this.stageWords[Math.floor(Math.random() * this.stageWords.length)]
+          : undefined;
       this.drops.push({
         id: this.nextEntityId++,
-        kind: i === 0 && m.isBoss ? 'chest' : Math.random() < 0.25 ? 'gem' : 'coin',
+        kind,
         x: m.x + (Math.random() - 0.5) * 24,
         y: m.y - 24,
         vx: (Math.random() - 0.5) * 240,
         vy: -280 - Math.random() * 140,
         value: perCoin,
-        word: m.isResonanceTarget && this.activeChallenge && this.activeChallenge.word.id === m.wordId ? this.activeChallenge.word : undefined,
+        word: stealthWord,
         life: 14,
         grounded: false,
         bobPhase: Math.random() * Math.PI * 2,
@@ -2720,6 +3405,9 @@ export class MapleVocabEngine {
         }
         this.spawnFloatText(m.x, m.y - m.h - 24, '宝箱大爆发! +1卷', '#FDE047', '#451A03', 22, true);
       }
+      if (m.isChest) {
+        this.openChestGamble();
+      }
       if (m.isResonanceTarget) {
         this.activeChallenge = null;
         this.challengeCooldown = 0.65;
@@ -2732,6 +3420,13 @@ export class MapleVocabEngine {
       }
       if (!this.map.isBossStage && this.kills >= this.map.killGoal) {
         this.completeStage();
+      } else if (
+        !this.map.isBossStage &&
+        !this.map.isBonusRoom &&
+        this.kills >= this.nextBuffKillMilestone
+      ) {
+        this.nextBuffKillMilestone += 6;
+        this.openRogueliteBuffChoice();
       }
     }
   }
@@ -2746,43 +3441,75 @@ export class MapleVocabEngine {
   }
 
   private triggerResonanceBurst(word: VocabItem): void {
+    const isStreakNova = this.wordStreak > 0 && this.wordStreak % 3 === 0;
     rpgAudio.playResonanceBurst();
-    this.addShake(11, 0.26);
+    this.hitstopTimer = Math.max(this.hitstopTimer, isStreakNova ? 0.085 : 0.06);
+    this.screenFlashAlpha = Math.max(this.screenFlashAlpha, isStreakNova ? 0.42 : 0.24);
+    this.screenFlashColor = isStreakNova ? '#FEF08A' : '#BAE6FD';
+    this.addShake(isStreakNova ? 14 : 11, isStreakNova ? 0.32 : 0.26);
+    this.player.blinkTrail.push({ x: this.player.x, y: this.player.y, life: 0.42 });
     this.slashes.push({
       x: this.player.x,
       y: this.player.y - 30,
       facing: this.player.facing,
-      radius: 340,
-      color: '#FACC15',
+      radius: isStreakNova ? 460 : 340,
+      color: isStreakNova ? '#F59E0B' : '#FACC15',
       accent: '#FFFFFF',
       kind: 'burst',
-      life: 0.48,
-      maxLife: 0.48,
+      life: 0.52,
+      maxLife: 0.52,
     });
-    this.spawnFloatText(this.player.x, this.player.y - 92, `${word.word} · 共鸣爆击!`, '#FDE047', '#78350F', 24, true);
+    this.spawnFloatText(
+      this.player.x,
+      this.player.y - 96,
+      isStreakNova ? `星轨清辉 · ${this.wordStreak}连破!` : `${word.word} · 星落共鸣!`,
+      '#FDE047',
+      '#78350F',
+      isStreakNova ? 27 : 24,
+      true
+    );
 
-    // Hit all monsters on screen with massive AoE resonance damage
+    // Hit nearby monsters with a crisp tactical Awakening Burst (rebalanced so combat stays king!)
     const targets = [...this.monsters].filter((m) => m.hp > 0);
+    let pillarsDropped = 0;
+    const damageMul = isStreakNova ? 2.6 : 2.0;
     for (const m of targets) {
-      if (Math.abs(m.x - this.player.x) < 560) {
-        if (m.isResonanceTarget && !m.isBoss) {
-          m.hp = 0;
-          this.onMonsterDefeated(m, true);
-        } else {
-          this.damageMonster(m, Math.round(this.stats.atk * 3.4 * this.stats.resonanceBonusMul), true, Math.sign(m.x - this.player.x || 1) * 320, 0.8);
+      if (Math.abs(m.x - this.player.x) < (isStreakNova ? 680 : 500)) {
+        if (pillarsDropped < (isStreakNova ? 5 : 3)) {
+          this.slashes.push({
+            x: m.x,
+            y: m.y - 10,
+            facing: 1,
+            radius: m.isBoss ? 110 : 72,
+            color: isStreakNova ? '#F59E0B' : '#38BDF8',
+            accent: '#FEF9C3',
+            kind: 'pillar',
+            life: 0.44,
+            maxLife: 0.44,
+          });
+          pillarsDropped += 1;
         }
+        this.damageMonster(
+          m,
+          Math.round(this.stats.atk * damageMul * this.stats.resonanceBonusMul),
+          true,
+          Math.sign(m.x - this.player.x || 1) * 320,
+          1.1,
+        );
       }
     }
 
-    // Charge Fever & heal a little
+    // Charge Fever & modest sustain; reset Awakening charge for next action cycle!
     if (this.player.feverTimer <= 0) {
-      this.save.fever = Math.min(100, this.save.fever + 34);
+      this.save.fever = Math.min(100, this.save.fever + 20);
       if (this.save.fever >= 100) this.activateFever();
     }
-    this.save.mp = Math.min(this.stats.maxMp, this.save.mp + 20);
-    this.save.hp = Math.min(this.stats.maxHp, this.save.hp + 16);
+    this.save.mp = Math.min(this.stats.maxMp, this.save.mp + 16);
+    this.save.hp = Math.min(this.stats.maxHp, this.save.hp + 12);
+    if (this.save.audio.autoSpeak) rpgAudio.speakWord(word.word);
+    this.resonanceCharge = 0;
     this.activeChallenge = null;
-    this.challengeCooldown = 1.1;
+    this.challengeCooldown = 1.6;
   }
 
   private activateBossShield(boss: MonsterEntity): void {
@@ -2804,14 +3531,14 @@ export class MapleVocabEngine {
         y: baseY,
         baseX,
         baseY,
-        radius: 38,
+        radius: 42,
         phase: idx * 2.1,
         hitFlash: 0,
       };
     });
     if (this.save.audio.autoSpeak) rpgAudio.speakWord(ch.word.word);
     rpgAudio.playShieldBreak();
-    this.showToast(`首领开启六级符文盾！按 1/2/3 或击破正确符文球`, 'gold', ch.word.word);
+    this.showToast(`首领开启符文盾！跳跃挥斩正确释义的符文球破盾`, 'gold', ch.word.word);
   }
 
   private breakBossShield(word: VocabItem): void {
@@ -2824,8 +3551,33 @@ export class MapleVocabEngine {
     // Clear enemy projectiles on satisfying shield break!
     this.projectiles = this.projectiles.filter((proj) => proj.fromPlayer);
     rpgAudio.playShieldBreak();
-    this.addShake(15, 0.38);
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.13);
+    this.screenFlashAlpha = Math.max(this.screenFlashAlpha, 0.52);
+    this.screenFlashColor = '#FEF08A';
+    this.addShake(16, 0.42);
     if (boss) {
+      this.slashes.push({
+        x: boss.x,
+        y: boss.y - 12,
+        facing: 1,
+        radius: 150,
+        color: '#FACC15',
+        accent: '#FFFFFF',
+        kind: 'pillar',
+        life: 0.58,
+        maxLife: 0.58,
+      });
+      this.slashes.push({
+        x: boss.x,
+        y: boss.y - boss.h * 0.5,
+        facing: 1,
+        radius: 320,
+        color: '#F59E0B',
+        accent: '#FFFFFF',
+        kind: 'shockwave',
+        life: 0.52,
+        maxLife: 0.52,
+      });
       this.spawnBurst(boss.x, boss.y - boss.h * 0.5, '#FDE047', 48, 'star');
       this.spawnFloatText(boss.x, boss.y - boss.h - 46, '破盾! 4.8s 易伤大硬直!', '#FDE047', '#451A03', 28, true);
       // Shower bonus coins on shield break
@@ -2934,6 +3686,16 @@ export class MapleVocabEngine {
       if (m.stunTimer > 0) {
         m.stunTimer = Math.max(0, m.stunTimer - dt);
         continue;
+      }
+
+      // Gravity settle for launched airborne monsters
+      if (!m.archetype.flying && !m.isBoss && m.y < m.groundY) {
+        m.vy = (m.vy || 0) + GRAVITY * 0.85 * dt;
+        m.y += m.vy * dt;
+        if (m.y >= m.groundY) {
+          m.y = m.groundY;
+          m.vy = 0;
+        }
       }
 
       if (m.knockbackTimer > 0) {
@@ -3107,6 +3869,30 @@ export class MapleVocabEngine {
 
   private hurtPlayer(rawDmg: number, dir: number): void {
     const p = this.player;
+    // Perfect Dodge Counter! Dashing through an attack rewards huge juice & crit!
+    if (p.dashTimer > 0) {
+      p.dashTimer = 0;
+      p.invulnTimer = Math.max(p.invulnTimer, 0.72);
+      p.dashCritReady = true;
+      p.critBuffTimer = Math.max(p.critBuffTimer, 2.4);
+      p.attackCooldown = 0;
+      this.dodgeCounters += 1;
+      this.save.totalDodgeCounters = (this.save.totalDodgeCounters ?? 0) + 1;
+      const resMul = 1 + (this.runBuffs.cdr ?? 0) * 0.35;
+      this.resonanceCharge = Math.min(100, this.resonanceCharge + 22 * resMul);
+      this.hitstopTimer = Math.max(this.hitstopTimer, 0.055);
+      this.screenFlashAlpha = Math.max(this.screenFlashAlpha, 0.22);
+      this.screenFlashColor = '#67E8F9';
+      this.addShake(5, 0.12);
+      rpgAudio.playStar();
+      this.spawnBurst(p.x, p.y - 30, '#67E8F9', 18, 'star');
+      this.spawnFloatText(p.x, p.y - 84, 'DODGE! +CRIT', '#67E8F9', '#083344', 22, true);
+      this.combo += 2;
+      this.comboTimer = 3.6;
+      if (this.combo > this.stageMaxCombo) this.stageMaxCombo = this.combo;
+      if (this.combo > (this.save.bestComboEver ?? 0)) this.save.bestComboEver = this.combo;
+      return;
+    }
     if (p.invulnTimer > 0) return;
     const shieldMul = p.shieldBuffTimer > 0 ? 0.55 : 1;
     const dmg = Math.max(4, Math.round((rawDmg - this.stats.def * 0.45) * shieldMul));
@@ -3195,11 +3981,24 @@ export class MapleVocabEngine {
     this.projectiles = this.projectiles.filter((proj) => {
       proj.life -= dt;
       if (proj.life <= 0) return false;
+      if (proj.kind === 'feather' && proj.fromPlayer && (this.runBuffs.feather ?? 0) > 0) {
+        const tgt = this.monsters
+          .filter((mm) => mm.hp > 0 && !proj.hitIds.has(mm.id))
+          .sort((a, b) => Math.hypot(a.x - proj.x, a.y - proj.y) - Math.hypot(b.x - proj.x, b.y - proj.y))[0];
+        if (tgt) {
+          const desired = Math.atan2(tgt.y - tgt.h * 0.5 - proj.y, tgt.x - proj.x);
+          proj.vx += (Math.cos(desired) * 560 - proj.vx) * Math.min(1, dt * 8);
+          proj.vy += (Math.sin(desired) * 560 - proj.vy) * Math.min(1, dt * 8);
+          proj.rotation = Math.atan2(proj.vy, proj.vx);
+        }
+      }
       proj.x += proj.vx * dt;
       proj.y += proj.vy * dt;
       if (proj.kind === 'star') proj.rotation += dt * 16;
 
       if (proj.fromPlayer) {
+        // Check explosive barrels
+        this.checkBarrelHit(proj.x, proj.y, proj.radius + 10, proj.damage);
         // Check boss RuneOrbs
         if (this.bossShield.active) {
           for (const orb of this.bossShield.orbs) {
@@ -3328,17 +4127,20 @@ export class MapleVocabEngine {
       const isNewBest = floor > this.save.bestTowerFloor;
       if (isNewBest) this.save.bestTowerFloor = floor;
       this.bumpDailyProgress('tower', 1);
-      // Guaranteed tower floor rewards
-      this.save.starScrolls += 1;
-      this.stageScrollsGained += 1;
-      if (floor % 2 === 0 || this.map.isBossStage) {
-        this.save.reforgeStones += 1;
-        this.stageStonesGained += 1;
+      // Guaranteed tower floor rewards (×2 on Risk Altar!)
+      const riskMul = this.towerRiskMode ? 2 : 1;
+      const scrollAdd = 1 * riskMul;
+      this.save.starScrolls += scrollAdd;
+      this.stageScrollsGained += scrollAdd;
+      if (floor % 2 === 0 || this.map.isBossStage || this.towerRiskMode) {
+        this.save.reforgeStones += riskMul;
+        this.stageStonesGained += riskMul;
       }
-      const bonusCoins = Math.round(70 + floor * 26);
+      const bonusCoins = Math.round((70 + floor * 26) * riskMul);
       this.save.coins += bonusCoins;
       this.stageCoinsGained += bonusCoins;
-      this.grantExp(Math.round(85 + floor * 28));
+      this.grantExp(Math.round((85 + floor * 28) * riskMul));
+      const { rank } = computeStyleRank(this.stageMaxCombo);
       this.summary = {
         victory: true,
         stageId: this.map.id,
@@ -3355,9 +4157,13 @@ export class MapleVocabEngine {
         isFirstClear: isNewBest,
         isTowerFloor: true,
         towerFloor: floor,
+        towerRiskMode: this.towerRiskMode,
         scrollsGained: this.stageScrollsGained,
         stonesGained: this.stageStonesGained,
         relicDroppedName: this.stageRelicDropped,
+        clearTimeSec: Math.round(this.stageElapsed * 10) / 10,
+        styleRank: rank,
+        dodgeCounters: this.dodgeCounters,
       };
       this.screen = 'STAGE_CLEAR';
       rpgAudio.playVictory();
@@ -3380,6 +4186,24 @@ export class MapleVocabEngine {
       this.save.stageBestCombo[this.map.id] = this.stageMaxCombo;
     }
 
+    const isDailyRun = Boolean(this.map.isDailyRun);
+    if (isDailyRun) {
+      const todayKey = getTodayKey();
+      if (this.save.lastDailyClearDate !== todayKey) {
+        const yesterday = new Date(Date.now() - 86400000);
+        const yKey = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`;
+        this.save.dailyStreak = this.save.lastDailyClearDate === yKey ? (this.save.dailyStreak ?? 0) + 1 : 1;
+        this.save.lastDailyClearDate = todayKey;
+        this.save.coins += 180;
+        this.stageCoinsGained += 180;
+        this.save.starScrolls += 2;
+        this.stageScrollsGained += 2;
+        this.save.reforgeStones += 1;
+        this.stageStonesGained += 1;
+      }
+    }
+
+    const { rank } = computeStyleRank(this.stageMaxCombo);
     this.summary = {
       victory: true,
       stageId: this.map.id,
@@ -3391,13 +4215,18 @@ export class MapleVocabEngine {
       maxCombo: this.stageMaxCombo,
       resonanceHits: this.stageResonanceHits,
       wordsMasteredInStage: this.wordsMasteredObjs,
-      nextStageId: getNextStageId(this.map.id),
+      nextStageId: isDailyRun ? null : getNextStageId(this.map.id),
       leveledUp: this.stageLeveledUp,
       canAdvanceJob: canAdvanceJob(this.save.level, this.save.jobTier),
       isFirstClear,
+      isDailyRun,
+      dailyStreak: this.save.dailyStreak ?? 0,
       scrollsGained: this.stageScrollsGained,
       stonesGained: this.stageStonesGained,
       relicDroppedName: this.stageRelicDropped,
+      clearTimeSec: Math.round(this.stageElapsed * 10) / 10,
+      styleRank: rank,
+      dodgeCounters: this.dodgeCounters,
     };
     this.screen = 'STAGE_CLEAR';
     rpgAudio.playVictory();
@@ -3518,6 +4347,8 @@ export class MapleVocabEngine {
     const shakeY = this.shakeTime > 0 ? (Math.random() - 0.5) * this.shakePower * 2 : 0;
     const targetMon = this.monsters.find((m) => m.isResonanceTarget && m.hp > 0);
 
+    const trailSkin = getTrailSkin(this.save.activeTrailId);
+    const activeTitle = getPlayerTitle(this.save.activeTitleId);
     renderGameWorld({
       ctx: this.ctx,
       viewW: this.viewW,
@@ -3545,6 +4376,16 @@ export class MapleVocabEngine {
       nearbyPortal: this.nearbyPortal,
       targetMonsterId: targetMon?.id ?? null,
       weaponStar: this.stats.weaponStar,
+      screenFlashAlpha: this.screenFlashAlpha,
+      screenFlashColor: this.screenFlashColor,
+      zoomScale: this.zoomScale,
+      delayedBombs: this.delayedBombs,
+      trailSkinFilter: trailSkin.filter,
+      trailColor: trailSkin.color,
+      playerTitleLabel: activeTitle.label,
+      playerTitleColor: activeTitle.color,
+      hpRatio: this.stats.maxHp > 0 ? this.save.hp / this.stats.maxHp : 1,
+      combo: this.combo,
     });
   }
 
@@ -3590,6 +4431,18 @@ export class MapleVocabEngine {
       bonusPortalHint: this.bonusPortalSpawned && !this.bonusRoomEntered && !this.map.isBonusRoom && !this.map.isJumpQuest,
       wordStreak: this.wordStreak,
       wordStreakTierLabel,
+      resonanceCharge: Math.round(this.resonanceCharge),
+      styleRank: computeStyleRank(this.combo).rank,
+      styleTag: computeStyleRank(this.combo).tag,
+      dodgeCounters: this.dodgeCounters,
+      runBuffTags: Object.entries(this.runBuffs)
+        .filter(([, n]) => (n ?? 0) > 0)
+        .map(([id, n]) => `${id.toUpperCase()}×${n}`),
+      synergyActive: this.getSynergyActive(),
+      bossIntro: this.bossIntroTimer > 0 ? this.bossIntroData : null,
+      ultBanner: this.ultBannerTimer > 0 ? this.ultBannerData : null,
+      buffChoice: this.buffChoice,
+      gamble: this.gamble,
       claimableCount: this.getClaimableCount(),
       stageProgress: {
         kills: this.kills,
@@ -3639,10 +4492,13 @@ export class MapleVocabEngine {
             phase: this.bossShield.phase,
             enraged: this.bossShield.enraged,
             shieldActive: this.bossShield.active,
+            shieldWord: this.bossShield.active ? this.bossShield.wordChallenge?.word.word : undefined,
+            shieldPhonetic: this.bossShield.active ? this.bossShield.wordChallenge?.word.phonetic : undefined,
             stunned: this.bossShield.breakStunTimer > 0,
           }
         : null,
-      challenge: this.bossShield.active ? this.bossShield.wordChallenge : this.activeChallenge,
+      // P0: Boss Shield is pure action slash-to-break! Hide top quiz buttons during shield phase.
+      challenge: this.bossShield.active ? null : this.activeChallenge,
       nearbyNpc: this.nearbyNpc,
       nearbyPortal: this.nearbyPortal,
       toast: this.toast

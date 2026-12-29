@@ -3,14 +3,12 @@ import {
   Map as MapIcon,
   Backpack,
   Home,
-  BookOpen,
   Volume2,
   VolumeX,
   Pause,
   Play,
   RotateCcw,
   Download,
-  Coins,
   Flame,
   ShieldAlert,
   Sparkles,
@@ -21,8 +19,11 @@ import {
   Lock,
   ClipboardList,
   ScrollText,
+  Zap,
+  Gift,
 } from 'lucide-react';
 import { JOBS, POTION_MAP } from '../../game/data';
+import { JOB_SPRITE_URLS, UI_ICON_URLS } from '../../game/assets';
 import type {
   GameSave,
   HudSnapshot,
@@ -34,7 +35,7 @@ interface GameHudProps {
   hud: HudSnapshot;
   save: GameSave;
   onOpenWorldMap: () => void;
-  onOpenInventory: (initialTab?: 'gear' | 'skills' | 'class' | 'save') => void;
+  onOpenInventory: (initialTab?: 'gear' | 'skills' | 'class' | 'cosmetics' | 'save') => void;
   onOpenProgression: () => void;
   onOpenCodex: () => void;
   onEnterTown: () => void;
@@ -43,6 +44,9 @@ interface GameHudProps {
   onToggleAudio: (key: 'bgm' | 'sfx' | 'autoSpeak') => void;
   onUsePotion: (id: PotionId) => void;
   onAnswerChallenge: (idx: number) => void;
+  onPickRunBuff: (idx: number) => void;
+  onResolveGamble: (idx: number) => void;
+  onSkipGamble: () => void;
   onSpeakWord: () => void;
   onInteract: () => void;
   onTriggerPetSkill: () => void;
@@ -85,6 +89,9 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleAudio,
   onUsePotion,
   onAnswerChallenge,
+  onPickRunBuff,
+  onResolveGamble,
+  onSkipGamble,
   onSpeakWord,
   onInteract,
   onTriggerPetSkill,
@@ -93,6 +100,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onExportSave,
 }) => {
   const [confirmReset, setConfirmReset] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
 
   const jobDef = JOBS[hud.player.job];
   const hpPct = Math.max(0, Math.min(100, (hud.player.hp / Math.max(1, hud.player.maxHp)) * 100));
@@ -143,15 +151,33 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* TOP BAR */}
       <div className="flex items-start justify-between gap-2">
         {/* Top-Left: Classic Player Status Frame */}
-        <div className="pointer-events-auto flex w-[205px] flex-col gap-1.5 rounded-xl border border-amber-200/20 bg-slate-950/80 p-2.5 text-slate-100 shadow-lg backdrop-blur-md sm:w-[238px]">
+        <div className="pointer-events-auto flex w-[224px] flex-col gap-1.5 rounded-xl border border-amber-200/20 bg-slate-950/80 p-2.5 text-slate-100 shadow-lg backdrop-blur-md sm:w-[258px]">
           <div className="flex items-center justify-between gap-1.5">
-            <div className="flex min-w-0 items-baseline gap-1.5">
-              <span className="text-xs font-bold tabular-nums text-amber-300">
-                Lv.{hud.player.level}
-              </span>
-              <span className="truncate text-xs font-semibold text-slate-100">
-                {hud.player.jobTitle}
-              </span>
+            <div className="flex min-w-0 items-center gap-2">
+              {!avatarFailed && (
+                <span
+                  className="flex h-8 w-8 shrink-0 items-end justify-center overflow-hidden rounded-lg border border-white/20"
+                  style={{
+                    background: `radial-gradient(circle at 50% 65%, ${jobDef.accentColor}40, ${jobDef.primaryColor}28 70%, rgba(15,23,42,0.55))`,
+                  }}
+                >
+                  <img
+                    src={JOB_SPRITE_URLS[hud.player.job]}
+                    alt={jobDef.name}
+                    referrerPolicy="no-referrer"
+                    onError={() => setAvatarFailed(true)}
+                    className="h-full w-full object-contain"
+                  />
+                </span>
+              )}
+              <div className="flex min-w-0 items-baseline gap-1.5">
+                <span className="text-xs font-bold tabular-nums text-amber-300">
+                  Lv.{hud.player.level}
+                </span>
+                <span className="truncate text-xs font-semibold text-slate-100">
+                  {hud.player.jobTitle}
+                </span>
+              </div>
             </div>
             {hud.player.canAdvanceJob && (
               <button
@@ -215,8 +241,8 @@ export const GameHud: React.FC<GameHudProps> = ({
           {/* Coins, Materials & Fever */}
           <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] tabular-nums">
             <div className="flex items-center gap-2">
-              <span className="flex items-center gap-0.5 font-semibold text-amber-300">
-                <Coins className="h-3.5 w-3.5" />
+              <span className="flex items-center gap-1 font-semibold text-amber-300">
+                <img src={UI_ICON_URLS.coin} alt="金币" className="h-4 w-4 object-contain" />
                 {hud.player.coins}
               </span>
               <span className="flex items-center gap-0.5 text-[10px] text-sky-300" title="星辉强化卷">
@@ -224,7 +250,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 {hud.player.starScrolls}
               </span>
               <span className="flex items-center gap-0.5 text-[10px] text-purple-300" title="洗练星石">
-                <Sparkles className="h-3 w-3" />
+                <img src={UI_ICON_URLS.gem} alt="星石" className="h-3.5 w-3.5 object-contain" />
                 {hud.player.reforgeStones}
               </span>
             </div>
@@ -280,10 +306,45 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </span>
               )}
             </div>
+            {!hud.isTown && !hud.isJumpQuest && !hud.isBonusRoom && (
+              <div className="flex w-full items-center gap-2 pt-0.5 text-[10px] tabular-nums">
+                <span className="flex shrink-0 items-center gap-0.5 font-semibold text-sky-300">
+                  <Zap className="h-3 w-3" />
+                  觉醒
+                </span>
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-900 ring-1 ring-white/10">
+                  <div
+                    className={`h-full transition-[width] duration-150 ${
+                      hud.resonanceCharge >= 100
+                        ? 'bg-gradient-to-r from-sky-300 via-amber-200 to-amber-400'
+                        : 'bg-gradient-to-r from-sky-600 to-cyan-300'
+                    }`}
+                    style={{ width: `${Math.max(0, Math.min(100, hud.resonanceCharge))}%` }}
+                  />
+                </div>
+                <span className="w-8 shrink-0 text-right font-semibold text-sky-200">
+                  {hud.resonanceCharge >= 100 ? 'MAX' : `${hud.resonanceCharge}%`}
+                </span>
+              </div>
+            )}
             {hud.wordStreak >= 2 && !hud.isTown && (
               <div className="w-full rounded bg-indigo-500/25 px-2 py-0.5 text-center text-[10px] font-bold text-indigo-100">
-                🔥 词魂连对 ×{hud.wordStreak}
-                {hud.wordStreakTierLabel ? ` · ${hud.wordStreakTierLabel}` : ' · 再答对即可激活Ⅰ阶增益'}
+                🔥 觉醒连斩 ×{hud.wordStreak}
+                {hud.wordStreakTierLabel ? ` · ${hud.wordStreakTierLabel}` : ' · 再破即可激活Ⅰ阶增益'}
+              </div>
+            )}
+            {hud.runBuffTags.length > 0 && !hud.isTown && (
+              <div className="flex w-full flex-wrap items-center justify-center gap-1 pt-0.5 text-[9px] font-bold text-amber-200/90">
+                {hud.synergyActive && (
+                  <span className="rounded bg-gradient-to-r from-fuchsia-500/80 to-amber-500/80 px-1.5 py-0.5 text-white ring-1 ring-amber-200/70">
+                    SYNERGY! 暴击×1.25
+                  </span>
+                )}
+                {hud.runBuffTags.slice(0, 5).map((tag) => (
+                  <span key={tag} className="rounded bg-amber-400/15 px-1.5 py-0.5 ring-1 ring-amber-300/30">
+                    {tag}
+                  </span>
+                ))}
               </div>
             )}
             {hud.bonusPortalHint && (
@@ -306,7 +367,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </span>
                   <span className="tabular-nums text-[10px] text-rose-200">
                     {hud.boss.shieldActive
-                      ? '词魂护盾激活！'
+                      ? `盾词：${hud.boss.shieldWord ?? ''} · 挥斩符文球!`
                       : hud.boss.stunned
                         ? '破盾眩晕易伤！'
                         : `${Math.ceil(hud.boss.hp)}/${hud.boss.maxHp}`}
@@ -347,7 +408,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     }`}
                   >
                     <Sparkles className="h-3.5 w-3.5" />
-                    {challenge.isBossShield ? '破盾词魂' : '词魂共鸣'}
+                    {challenge.isBossShield ? '破盾' : '星落觉醒'}
                   </span>
                   <span className="truncate text-sm font-bold tracking-wide text-white sm:text-base">
                     {challenge.word.word}
@@ -487,10 +548,10 @@ export const GameHud: React.FC<GameHudProps> = ({
             <button
               type="button"
               onClick={onOpenCodex}
-              className="flex h-9 items-center gap-1 rounded-lg border border-amber-200/20 bg-slate-950/80 px-2.5 text-xs font-medium text-slate-100 whitespace-nowrap shrink-0 backdrop-blur-md transition hover:border-sky-300/60"
+              className="flex h-9 items-center gap-1.5 rounded-lg border border-amber-200/20 bg-slate-950/80 px-2.5 text-xs font-medium text-slate-100 whitespace-nowrap shrink-0 backdrop-blur-md transition hover:border-sky-300/60"
             >
-              <BookOpen className="h-3.5 w-3.5 text-indigo-300" />
-              <span className="hidden md:inline">词典</span>
+              <img src={UI_ICON_URLS.skill} alt="图鉴" className="h-4.5 w-4.5 object-contain" />
+              <span className="hidden md:inline">图鉴·狂飙</span>
             </button>
             <button
               type="button"
@@ -512,15 +573,37 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
-      {/* Floating Combo Badge (right side) */}
+      {/* Arcade Style Rank & Combo Badge (right side) */}
       {hud.player.combo >= 2 && (
         <div className="pointer-events-none absolute right-4 top-28 flex flex-col items-end">
-          <span className="text-3xl font-black italic tabular-nums text-amber-300 drop-shadow-[0_3px_12px_rgba(245,158,11,0.55)] sm:text-4xl">
-            {hud.player.combo}
+          <div className="flex items-baseline gap-1.5">
+            <span
+              className={`text-4xl font-black italic tracking-tight drop-shadow-[0_4px_14px_rgba(245,158,11,0.6)] sm:text-5xl ${
+                hud.styleRank === 'SSS'
+                  ? 'text-fuchsia-300'
+                  : hud.styleRank === 'SS'
+                    ? 'text-rose-300'
+                    : hud.styleRank === 'S'
+                      ? 'text-amber-300'
+                      : hud.styleRank === 'A'
+                        ? 'text-orange-300'
+                        : 'text-sky-200'
+              }`}
+            >
+              {hud.styleRank}
+            </span>
+            <span className="text-xl font-extrabold italic tabular-nums text-white drop-shadow sm:text-2xl">
+              {hud.player.combo}
+            </span>
+          </div>
+          <span className="text-[11px] font-black tracking-[0.2em] text-amber-100/95">
+            {hud.styleTag}
           </span>
-          <span className="text-[11px] font-bold tracking-widest text-amber-100/90">
-            COMBO
-          </span>
+          {hud.dodgeCounters > 0 && (
+            <span className="mt-0.5 text-[10px] font-bold tabular-nums text-cyan-300">
+              DODGE ×{hud.dodgeCounters}
+            </span>
+          )}
         </div>
       )}
 
@@ -871,6 +954,139 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </div>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ROGUELITE 3-CARD BUILD PICK (Stealth CET-6 Word Cards!) */}
+      {hud.buffChoice && (
+        <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
+          <div className="flex w-full max-w-2xl flex-col gap-4 rounded-2xl border border-amber-300/35 bg-slate-900/95 p-5 text-slate-100 shadow-2xl">
+            <div className="text-center">
+              <div className="inline-flex items-center gap-1.5 text-xs font-bold tracking-[0.2em] text-amber-300">
+                <Sparkles className="h-3.5 w-3.5" />
+                星魂强化 · 3 选 1
+              </div>
+              <h2 className="mt-1 text-xl font-bold text-white">选一张本局流派卡继续割草！</h2>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {hud.buffChoice.map((opt, idx) => (
+                <button
+                  key={`${opt.id}-${idx}`}
+                  type="button"
+                  onClick={() => onPickRunBuff(idx)}
+                  className="group flex flex-col items-start gap-2 rounded-xl border border-white/15 bg-slate-950/85 p-4 text-left transition hover:-translate-y-1 hover:border-amber-300/80 hover:bg-slate-800/90"
+                >
+                  <div className="flex w-full items-center justify-between">
+                    <kbd className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
+                      {idx + 1}
+                    </kbd>
+                    <span className="flex items-center gap-1 text-xs font-black tracking-wide" style={{ color: opt.accent }}>
+                      {opt.isMechanic && (
+                        <span className="rounded bg-fuchsia-500/25 px-1 py-0.5 text-[9px] text-fuchsia-200 ring-1 ring-fuchsia-300/40">
+                          机制
+                        </span>
+                      )}
+                      {opt.effectTitle}
+                    </span>
+                  </div>
+                  <div className="pt-1">
+                    <div className="text-lg font-extrabold tracking-wide text-white group-hover:text-amber-200">
+                      {opt.word.word}
+                    </div>
+                    <div className="mt-0.5 line-clamp-1 text-[11px] text-slate-300">
+                      {opt.word.meaning}
+                    </div>
+                  </div>
+                  <div className="mt-auto w-full border-t border-white/10 pt-2 text-xs font-semibold text-slate-200">
+                    {opt.effectDesc}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TREASURE CHEST DOUBLE GAMBLE */}
+      {hud.gamble && (
+        <div className="pointer-events-auto fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+          <div className="flex w-full max-w-md flex-col gap-4 rounded-2xl border border-amber-300/55 bg-slate-900/95 p-5 text-slate-100 shadow-2xl">
+            <div className="flex flex-col items-center gap-1.5 text-center">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-400/20 text-amber-300 ring-1 ring-amber-300/50">
+                <Gift className="h-6 w-6" />
+              </div>
+              <span className="text-[11px] font-bold tracking-[0.2em] text-amber-300">
+                DOUBLE OR BASE · 双倍宝箱赌局
+              </span>
+              <div className="text-2xl font-black tracking-wide text-white">
+                {hud.gamble.word.word}
+              </div>
+              <p className="text-xs text-slate-300">
+                猜对爆 +{hud.gamble.jackpotCoins} 金币 &amp; +{hud.gamble.jackpotScrolls} 星辉卷 · 猜错保底 +{hud.gamble.baseCoins} 金币
+              </p>
+            </div>
+            <div className="flex flex-col gap-2">
+              {hud.gamble.choices.map((c) => (
+                <button
+                  key={c.index}
+                  type="button"
+                  onClick={() => onResolveGamble(c.index)}
+                  className="flex min-h-[44px] items-center gap-2.5 rounded-xl border border-white/15 bg-slate-950/85 px-3.5 py-2 text-left text-xs font-semibold text-slate-100 transition hover:border-amber-300/75 hover:bg-slate-800"
+                >
+                  <kbd className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                    {c.index + 1}
+                  </kbd>
+                  <span className="flex-1">{c.meaning}</span>
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={onSkipGamble}
+              className="h-9 rounded-lg border border-white/10 text-xs text-slate-400 hover:text-slate-200"
+            >
+              跳过赌局，稳拿保底 +{hud.gamble.baseCoins} 金币
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* V2.5 Boss Title Card Intro Splash */}
+      {hud.bossIntro && (
+        <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between">
+          <div className="h-14 w-full bg-gradient-to-b from-slate-950 via-slate-950/90 to-transparent" />
+          <div className="flex flex-col items-center gap-1 px-4 text-center">
+            <span className="text-[11px] font-black tracking-[0.42em] text-amber-300 drop-shadow-[0_2px_10px_rgba(251,191,36,0.6)]">
+              {hud.bossIntro.englishTag}
+            </span>
+            <h2 className="text-4xl font-black tracking-[0.14em] text-white drop-shadow-[0_4px_24px_rgba(244,63,94,0.8)] sm:text-6xl">
+              {hud.bossIntro.name}
+            </h2>
+            <p className="text-sm font-bold tracking-[0.25em] text-rose-200 drop-shadow">
+              {hud.bossIntro.title}
+            </p>
+          </div>
+          <div className="h-14 w-full bg-gradient-to-t from-slate-950 via-slate-950/90 to-transparent" />
+        </div>
+      )}
+
+      {/* V2.5 V-key Ultimate English Flash Banner */}
+      {hud.ultBanner && (
+        <div className="pointer-events-none fixed inset-x-0 top-[26%] z-30 flex justify-center">
+          <div
+            className="flex flex-col items-center rounded-xl border border-white/30 bg-slate-950/75 px-10 py-3 shadow-2xl backdrop-blur-sm"
+            style={{ boxShadow: `0 0 42px ${hud.ultBanner.accent}55` }}
+          >
+            <div
+              className="text-3xl font-black italic tracking-[0.22em] sm:text-5xl"
+              style={{ color: hud.ultBanner.accent }}
+            >
+              {hud.ultBanner.word}
+            </div>
+            <div className="mt-0.5 text-xs font-bold tracking-[0.18em] text-slate-200">
+              {hud.ultBanner.meaning}
             </div>
           </div>
         </div>

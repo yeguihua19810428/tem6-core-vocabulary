@@ -1,6 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
-  Backpack,
   Check,
   Coins,
   Download,
@@ -14,6 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { COMPANION_PETS, getPetBonus, getPetById } from '../../data/index';
+import { UI_ICON_URLS } from '../../game/assets';
 import {
   canAdvanceJob,
   computePlayerStats,
@@ -38,9 +38,14 @@ import {
   MAX_PET_LEVEL,
   MAX_STAR_LEVEL,
 } from '../../game/systems';
-import type { EquipmentItem, GameSave, GearSlot, JobId } from '../../game/types';
+import {
+  loadSprintBestScore,
+  PLAYER_TITLES,
+  TRAIL_SKINS,
+} from '../../game/cosmetics';
+import type { EquipmentItem, GameSave, GearSlot, JobId, PlayerTitleId, TrailSkinId } from '../../game/types';
 
-export type InventoryTab = 'gear' | 'skills' | 'class' | 'save';
+export type InventoryTab = 'gear' | 'skills' | 'class' | 'cosmetics' | 'save';
 
 interface InventoryModalProps {
   save: GameSave;
@@ -57,6 +62,8 @@ interface InventoryModalProps {
   onUpgradeSkill: (skillId: string) => boolean;
   onUpgradePassive: (passiveId: string) => boolean;
   onResetSkillPoints: () => void;
+  onBuyOrEquipTrail: (id: TrailSkinId) => { ok: boolean; message: string };
+  onSelectTitle: (id: PlayerTitleId) => { ok: boolean; message: string };
   onImportSave: (json: string) => boolean;
   onExportSave: () => void;
 }
@@ -102,6 +109,8 @@ export function InventoryModal({
   onUpgradeSkill,
   onUpgradePassive,
   onResetSkillPoints,
+  onBuyOrEquipTrail,
+  onSelectTitle,
   onImportSave,
   onExportSave,
 }: InventoryModalProps) {
@@ -207,15 +216,17 @@ export function InventoryModal({
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/70 px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300 ring-1 ring-amber-400/30">
-              <Backpack className="h-5 w-5" />
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 ring-1 ring-amber-400/30">
+              <img src={UI_ICON_URLS.relic} alt="行囊" className="h-7 w-7 object-contain" />
             </div>
             <div className="min-w-0">
               <h2 className="truncate text-lg font-bold tracking-wide text-amber-100">
                 冒险者行囊
               </h2>
-              <p className="truncate text-xs text-slate-400 tabular-nums">
-                {currentTierInfo.title} · Lv.{save.level} · {save.coins.toLocaleString()} 金币
+              <p className="flex items-center gap-1 truncate text-xs text-slate-400 tabular-nums">
+                <span>{currentTierInfo.title} · Lv.{save.level} ·</span>
+                <img src={UI_ICON_URLS.coin} alt="" className="inline h-3.5 w-3.5 object-contain" />
+                <span>{save.coins.toLocaleString()}</span>
               </p>
             </div>
           </div>
@@ -236,6 +247,7 @@ export function InventoryModal({
             { id: 'gear' as const, label: '角色装备' },
             { id: 'skills' as const, label: availableSp > 0 ? `技能加点 (+${availableSp})` : '技能加点' },
             { id: 'class' as const, label: '职业与灵伴' },
+            { id: 'cosmetics' as const, label: '外观称号' },
             { id: 'save' as const, label: '存档管理' },
           ].map((item) => {
             const active = tab === item.id;
@@ -374,7 +386,20 @@ export function InventoryModal({
                       >
                         <div>
                           <div className="flex items-center justify-between text-xs text-slate-400">
-                            <span>{SLOT_LABELS[slot]}</span>
+                            <span className="flex items-center gap-1.5 font-medium text-slate-300">
+                              <img
+                                src={
+                                  slot === 'weapon'
+                                    ? UI_ICON_URLS.weapon
+                                    : slot === 'armor'
+                                    ? UI_ICON_URLS.armor
+                                    : UI_ICON_URLS.charm
+                                }
+                                alt={SLOT_LABELS[slot]}
+                                className="h-5 w-5 object-contain"
+                              />
+                              {SLOT_LABELS[slot]}
+                            </span>
                             {equippedItem && (
                               <span className="tabular-nums text-amber-300/90">
                                 T{equippedItem.tier} {star > 0 ? `· +${star}★` : ''}
@@ -1046,6 +1071,116 @@ export function InventoryModal({
               </div>
             </div>
           )}
+
+          {tab === 'cosmetics' && (() => {
+            const unlockedTrails = save.unlockedTrails ?? ['default'];
+            const activeTrail = save.activeTrailId ?? 'default';
+            const activeTitle = save.activeTitleId ?? 'novice';
+            const sprintBest = loadSprintBestScore();
+            return (
+              <div className="space-y-6">
+                <section>
+                  <div className="mb-3 flex items-center justify-between">
+                    <h3 className="text-sm font-bold text-amber-200">
+                      闪避残影拖尾（纯金币解锁，零氪可拿满）
+                    </h3>
+                    <span className="text-xs text-slate-400 tabular-nums">
+                      当前金币：{save.coins}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {TRAIL_SKINS.map((skin) => {
+                      const unlocked = unlockedTrails.includes(skin.id);
+                      const equipped = activeTrail === skin.id;
+                      return (
+                        <div
+                          key={skin.id}
+                          className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 transition ${
+                            equipped
+                              ? 'border-amber-300/75 bg-amber-400/10'
+                              : 'border-white/10 bg-slate-950/60'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <span
+                              className="h-10 w-10 shrink-0 rounded-xl border border-white/20"
+                              style={{
+                                background: `linear-gradient(135deg, ${skin.color}, ${skin.accent})`,
+                              }}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-sm font-bold text-white">{skin.name}</div>
+                              <div className="truncate text-xs text-slate-400">
+                                {unlocked ? (equipped ? '当前使用中' : '已拥有') : `${skin.price} 金币`}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const res = onBuyOrEquipTrail(skin.id);
+                              setFeedback({ type: res.ok ? 'ok' : 'err', text: res.message });
+                            }}
+                            disabled={equipped}
+                            className={`h-9 shrink-0 rounded-lg px-3.5 text-xs font-bold transition ${
+                              equipped
+                                ? 'bg-emerald-500/20 text-emerald-200'
+                                : unlocked
+                                  ? 'bg-slate-800 text-amber-200 hover:bg-slate-700'
+                                  : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                            }`}
+                          >
+                            {equipped ? '已装备' : unlocked ? '装备' : `${skin.price}G 购买`}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                <section>
+                  <h3 className="mb-3 text-sm font-bold text-sky-200">
+                    头顶成就称号（达成挑战自动解锁）
+                  </h3>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {PLAYER_TITLES.map((t) => {
+                      const unlocked = t.check(save, sprintBest);
+                      const active = activeTitle === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            const res = onSelectTitle(t.id);
+                            setFeedback({ type: res.ok ? 'ok' : 'err', text: res.message });
+                          }}
+                          className={`flex items-center justify-between gap-2 rounded-xl border p-3 text-left transition ${
+                            active
+                              ? 'border-amber-300/75 bg-amber-400/10'
+                              : unlocked
+                                ? 'border-white/15 bg-slate-950/60 hover:border-sky-300/50'
+                                : 'border-white/10 bg-slate-950/35 opacity-60'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-sm font-black" style={{ color: t.color }}>
+                              {t.label}
+                            </div>
+                            <div className="truncate text-[11px] text-slate-400">
+                              {t.unlockHint}
+                            </div>
+                          </div>
+                          <span className="shrink-0 text-xs font-bold text-slate-200">
+                            {active ? '佩戴中' : unlocked ? '点击佩戴' : '未解锁'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              </div>
+            );
+          })()}
         </div>
       </div>
     </div>

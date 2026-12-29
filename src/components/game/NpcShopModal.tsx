@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Check,
   Coins,
@@ -19,6 +19,7 @@ import {
   JOBS,
   POTIONS,
 } from '../../game/data';
+import { NPC_SPRITE_URLS, PET_SPRITE_URLS } from '../../game/assets';
 import {
   getPetEvoCost,
   getPetEvoTitle,
@@ -84,6 +85,7 @@ export function NpcShopModal({
 }: NpcShopModalProps) {
   const [slotFilter, setSlotFilter] = useState<SlotFilter>('all');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [npcAvatarFailed, setNpcAvatarFailed] = useState(false);
 
   const ownedSet = useMemo(() => new Set(save.ownedGear), [save.ownedGear]);
   const filteredGear = useMemo(() => {
@@ -160,8 +162,20 @@ export function NpcShopModal({
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/75 px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300 ring-1 ring-amber-400/30">
-              {mode === 'shop' ? <Store className="h-5 w-5" /> : <Sparkles className="h-5 w-5" />}
+            <div className="flex h-12 w-12 shrink-0 items-end justify-center overflow-hidden rounded-xl bg-amber-500/15 text-amber-300 ring-1 ring-amber-400/35">
+              {!npcAvatarFailed && NPC_SPRITE_URLS[mode === 'shop' ? 'npc-shop' : 'npc-mentor'] ? (
+                <img
+                  src={NPC_SPRITE_URLS[mode === 'shop' ? 'npc-shop' : 'npc-mentor']}
+                  alt={mode === 'shop' ? '工坊主阿栗' : '导师苍兰'}
+                  referrerPolicy="no-referrer"
+                  onError={() => setNpcAvatarFailed(true)}
+                  className="h-full w-full object-contain"
+                />
+              ) : mode === 'shop' ? (
+                <Store className="h-5 w-5 self-center" />
+              ) : (
+                <Sparkles className="h-5 w-5 self-center" />
+              )}
             </div>
             <div className="min-w-0">
               <h2 className="truncate text-lg font-bold tracking-wide text-amber-100">
@@ -580,10 +594,26 @@ export function NpcShopModal({
                         <div>
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
-                              <span
-                                className="h-3.5 w-3.5 shrink-0 rounded-full ring-2 ring-white/15"
-                                style={{ backgroundColor: pet.primaryColor }}
-                              />
+                              {PET_SPRITE_URLS[pet.id] ? (
+                                <span
+                                  className="flex h-10 w-10 shrink-0 items-end justify-center overflow-hidden rounded-lg border border-white/15 p-0.5"
+                                  style={{
+                                    background: `radial-gradient(circle at 50% 65%, ${pet.accentColor}38, ${pet.primaryColor}22 70%, rgba(15,23,42,0.5))`,
+                                  }}
+                                >
+                                  <img
+                                    src={PET_SPRITE_URLS[pet.id]}
+                                    alt={pet.name}
+                                    referrerPolicy="no-referrer"
+                                    className="h-full w-full object-contain"
+                                  />
+                                </span>
+                              ) : (
+                                <span
+                                  className="h-3.5 w-3.5 shrink-0 rounded-full ring-2 ring-white/15"
+                                  style={{ backgroundColor: pet.primaryColor }}
+                                />
+                              )}
                               <span className="font-bold text-slate-100">{pet.name}</span>
                               {unlocked && (
                                 <span className="rounded bg-amber-400/20 px-1 text-[10px] font-bold text-amber-300">

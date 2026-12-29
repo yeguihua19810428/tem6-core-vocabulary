@@ -58,6 +58,29 @@ export interface WindZone {
   lift: number;
 }
 
+export interface ExplosiveBarrel {
+  id: number;
+  x: number;
+  y: number; // ground foot y
+  hp: number;
+  maxHp: number;
+  hitFlash: number;
+  exploded: boolean;
+}
+
+export interface DelayedBomb {
+  id: number;
+  x: number;
+  y: number;
+  timer: number;
+  maxTimer: number;
+  damage: number;
+  radius: number;
+}
+
+export type TrailSkinId = 'default' | 'flame' | 'thunder' | 'aurora';
+export type PlayerTitleId = 'novice' | 'dodger' | 'skyrunner' | 'abyss' | 'sss';
+
 export interface DailyQuestDef {
   id: string;
   title: string;
@@ -293,12 +316,15 @@ export interface MapDef {
   isJumpQuest?: boolean;
   isTowerFloor?: boolean;
   towerFloor?: number;
+  towerRiskMode?: boolean;
+  isDailyRun?: boolean;
   spawnX: number;
   spawnY: number;
   platforms: Platform[];
   ladders: Ladder[];
   bouncePads?: BouncePad[];
   windZones?: WindZone[];
+  barrels?: ExplosiveBarrel[];
   portals: Portal[];
   npcs: NpcEntity[];
   props: PropDecor[];
@@ -336,6 +362,7 @@ export interface PlayerState {
   critBuffTimer: number;
   feverTimer: number;
   shieldBuffTimer: number;
+  plunging?: boolean;
   blinkTrail: Array<{ x: number; y: number; life: number }>;
 }
 
@@ -544,6 +571,14 @@ export interface GameSave {
   elitesDefeated: number;
   bestWordStreak: number;
   bestTowerFloor: number;
+  bestJumpQuestSec?: number;
+  bestComboEver?: number;
+  totalDodgeCounters?: number;
+  dailyStreak?: number;
+  lastDailyClearDate?: string;
+  unlockedTrails?: TrailSkinId[];
+  activeTrailId?: TrailSkinId;
+  activeTitleId?: PlayerTitleId;
   starScrolls: number;
   reforgeStones: number;
   gearEnhancements: Record<string, number>;
@@ -614,6 +649,52 @@ export interface StageSummary {
   scrollsGained?: number;
   stonesGained?: number;
   relicDroppedName?: string | null;
+  clearTimeSec?: number;
+  styleRank?: StyleRank;
+  isNewSpeedRecord?: boolean;
+  bestJumpQuestSec?: number;
+  dodgeCounters?: number;
+  isDailyRun?: boolean;
+  dailyStreak?: number;
+  towerRiskMode?: boolean;
+}
+
+export type StyleRank = 'D' | 'C' | 'B' | 'A' | 'S' | 'SS' | 'SSS';
+
+export type RunBuffId =
+  | 'atk'
+  | 'crit'
+  | 'speed'
+  | 'lifesteal'
+  | 'cdr'
+  | 'fever'
+  | 'heal'
+  | 'bossDmg'
+  | 'feather'
+  | 'bomb'
+  | 'chain'
+  | 'echo';
+
+export interface RogueliteBuffOption {
+  id: RunBuffId;
+  word: VocabItem;
+  effectTitle: string;
+  effectDesc: string;
+  accent: string;
+  isMechanic?: boolean;
+}
+
+export interface ChestGambleState {
+  word: VocabItem;
+  choices: Array<{
+    meaning: string;
+    isCorrect: boolean;
+    index: number;
+  }>;
+  correctIndex: number;
+  baseCoins: number;
+  jackpotCoins: number;
+  jackpotScrolls: number;
 }
 
 export interface InputState {
@@ -646,6 +727,16 @@ export interface HudSnapshot {
   bonusPortalHint: boolean;
   wordStreak: number;
   wordStreakTierLabel: string | null;
+  resonanceCharge: number;
+  styleRank: StyleRank;
+  styleTag: string;
+  dodgeCounters: number;
+  runBuffTags: string[];
+  buffChoice: RogueliteBuffOption[] | null;
+  gamble: ChestGambleState | null;
+  synergyActive: boolean;
+  bossIntro: { name: string; title: string; englishTag: string } | null;
+  ultBanner: { word: string; meaning: string; accent: string } | null;
   claimableCount: number;
   stageProgress: {
     kills: number;
@@ -694,6 +785,8 @@ export interface HudSnapshot {
     phase: 1 | 2 | 3;
     enraged: boolean;
     shieldActive: boolean;
+    shieldWord?: string;
+    shieldPhonetic?: string;
     stunned: boolean;
   } | null;
   challenge: WordChallenge | null;
